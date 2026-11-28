@@ -30,11 +30,17 @@ Install `LinkBridgePhone-<version>.apk` on the Android phone. Android may ask yo
 
 Installing a newer LinkBridge package upgrades the existing plugin when its version code is higher.
 
-## 3. Obsidian compatibility
+## 3. Obsidian
 
-Install and enable the normal [Supernote Obsidian plugin](https://github.com/philips/supernote-obsidian-plugin) first. Until external URL handling is accepted upstream, use the `LinkBridge-Obsidian-Compatibility-<version>.zip` release asset.
+Install and enable the normal [Supernote Obsidian plugin](https://github.com/philips/supernote-obsidian-plugin) from Obsidian's community plugins, then add the LinkBridge companion plugin next to it. The companion leaves the Supernote plugin untouched, so community-plugin updates keep working.
 
-The compatibility installer backs up the existing plugin before replacing its three distributable files. It does not alter `.note` files, vault content, or the plugin's `data.json` settings. The included restore tool returns to the most recent backup.
+1. Build it from `apps/obsidian-companion` (`npm ci && npm run build`), or download `main.js` and `manifest.json` from a release.
+2. Copy both files into `<vault>/.obsidian/plugins/linkbridge-web-links/`.
+3. In Obsidian, open **Settings → Community plugins** and enable **LinkBridge Web Links**.
+
+Clicking a LinkBridge link in the Supernote viewer then opens it in your browser, and the Supernote plugin's markdown export lists each page's web links.
+
+If you used the 0.5.0 `LinkBridge-Obsidian-Compatibility` bundle, run its restore tool (or reinstall the Supernote plugin from Community plugins) before enabling the companion.
 
 ## Everyday use
 

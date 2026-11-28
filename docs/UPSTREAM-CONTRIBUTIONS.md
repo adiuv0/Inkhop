@@ -1,5 +1,7 @@
 # Prepared upstream contributions
 
+Since the Obsidian companion plugin (`apps/obsidian-companion`), LinkBridge no longer depends on these changes being merged. They remain worth proposing because they would let the Supernote plugin show native web links correctly on its own, including their hover text, for anyone, not only LinkBridge users.
+
 The proposed changes are intentionally generic: they teach the parser and viewer about native Supernote external URL links rather than adding LinkBridge-specific behavior.
 
 Validated against fresh upstream checkouts on 2026-08-22:
