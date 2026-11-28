@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible LinkBridge problem
+description: Report a reproducible Inkhop problem
 title: "[Bug]: "
 labels:
   - bug
@@ -20,9 +20,9 @@ body:
     attributes:
       label: Reproduction steps
       placeholder: |
-        1. Share a test URL to LinkBridge
+        1. Share a test URL to Inkhop
         2. Open a note on the Supernote
-        3. Open Plugins → LinkBridge
+        3. Open Plugins → Inkhop
     validations:
       required: true
   - type: input
@@ -42,8 +42,8 @@ body:
   - type: input
     id: versions
     attributes:
-      label: LinkBridge and Obsidian plugin versions
-      placeholder: LinkBridge 0.5.0, compatibility bundle 3.1.2
+      label: Inkhop and Obsidian plugin versions
+      placeholder: Inkhop 0.5.1, Obsidian companion 0.1.0
     validations:
       required: true
   - type: textarea

@@ -1,6 +1,6 @@
-# LinkBridge Supernote plugin
+# Inkhop Supernote plugin
 
-This React Native Supernote plugin receives one queued URL from the LinkBridge Android phone app over Bluetooth Low Energy, inserts it as a native external link in the open `.note` page, saves the note, acknowledges delivery, selects the inserted link, and closes.
+This React Native Supernote plugin receives one queued URL from the Inkhop Android phone app over Bluetooth Low Energy, inserts it as a native external link in the open `.note` page, saves the note, acknowledges delivery, selects the inserted link, and closes.
 
 ## Build
 
@@ -21,7 +21,7 @@ npm test -- --runInBand
 npm run build:plugin
 ```
 
-The SDK postinstall patch fixes native-library linkage for plugin packaging and removes a debug statement that would otherwise log link parameters. The build output is `build/outputs/LinkBridgeSupernote.snplg`.
+The SDK postinstall patch fixes native-library linkage for plugin packaging and removes a debug statement that would otherwise log link parameters. The build output is `build/outputs/InkhopSupernote.snplg`.
 
 The native APK embedded in a plugin build uses the developer machine's ordinary Android debug signing key; no private key is stored in this repository. The `.snplg` is installed and upgraded through Supernote's plugin manager using the version metadata in `PluginConfig.json`.
 

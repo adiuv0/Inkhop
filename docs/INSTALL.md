@@ -1,6 +1,6 @@
-# Installing the LinkBridge public beta
+# Installing the Inkhop public beta
 
-LinkBridge has three parts: the Android phone app, the Supernote plugin, and external-link compatibility for the Supernote Obsidian plugin.
+Inkhop has three parts: the Android phone app, the Supernote plugin, and external-link compatibility for the Supernote Obsidian plugin.
 
 ## Requirements
 
@@ -20,27 +20,33 @@ Manta, A5 X, A6 X, Samsung phones, and other Android devices may work but have n
 
 ## 1. Phone
 
-Install `LinkBridgePhone-<version>.apk` on the Android phone. Android may ask you to allow installation from the app that opened the APK. LinkBridge requests only Nearby Devices/Bluetooth access and deliberately has no internet permission.
+Install `InkhopPhone-<version>.apk` on the Android phone. Android may ask you to allow installation from the app that opened the APK. Inkhop requests only Nearby Devices/Bluetooth access and deliberately has no internet permission.
 
 ## 2. Supernote
 
-1. Copy `LinkBridgeSupernote-<version>.snplg` into the Supernote `MyStyle` folder using USB or the Supernote Partner app.
+1. Copy `InkhopSupernote-<version>.snplg` into the Supernote `MyStyle` folder using USB or the Supernote Partner app.
 2. On the Supernote, open **Settings → Apps → Plugins → Add Plugin**.
-3. Choose the LinkBridge package and install it.
+3. Choose the Inkhop package and install it.
 
-Installing a newer LinkBridge package upgrades the existing plugin when its version code is higher.
+Installing a newer Inkhop package upgrades the existing plugin when its version code is higher.
 
-## 3. Obsidian compatibility
+## 3. Obsidian
 
-Install and enable the normal [Supernote Obsidian plugin](https://github.com/philips/supernote-obsidian-plugin) first. Until external URL handling is accepted upstream, use the `LinkBridge-Obsidian-Compatibility-<version>.zip` release asset.
+Install and enable the normal [Supernote Obsidian plugin](https://github.com/philips/supernote-obsidian-plugin) from Obsidian's community plugins, then add the Inkhop companion plugin next to it. The companion leaves the Supernote plugin untouched, so community-plugin updates keep working.
 
-The compatibility installer backs up the existing plugin before replacing its three distributable files. It does not alter `.note` files, vault content, or the plugin's `data.json` settings. The included restore tool returns to the most recent backup.
+1. Build it from `apps/obsidian-companion` (`npm ci && npm run build`), or download `main.js` and `manifest.json` from a release.
+2. Copy both files into `<vault>/.obsidian/plugins/inkhop/`.
+3. In Obsidian, open **Settings → Community plugins** and enable **Inkhop**.
+
+Clicking a Inkhop link in the Supernote viewer then opens it in your browser, and the Supernote plugin's markdown export lists each page's web links.
+
+If you used the 0.5.0 `LinkBridge-Obsidian-Compatibility` bundle, run its restore tool (or reinstall the Supernote plugin from Community plugins) before enabling the companion.
 
 ## Everyday use
 
-1. Share a web page from Android to **LinkBridge**.
+1. Share a web page from Android to **Inkhop**.
 2. Open the destination note and page on the Supernote.
-3. Open **Plugins → LinkBridge**.
+3. Open **Plugins → Inkhop**.
 4. After the link is saved, move the already-selected title with the lasso if desired.
 
 No shared Wi-Fi, server, account, or internet connection on the Supernote is involved.

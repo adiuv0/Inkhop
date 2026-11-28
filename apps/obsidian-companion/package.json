@@ -1,0 +1,23 @@
+{
+  "name": "inkhop-obsidian",
+  "version": "0.1.0",
+  "description": "Makes web links sent with Inkhop clickable in the Supernote Obsidian plugin, without patching it",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "dev": "node esbuild.config.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
+    "obsidian": "^1.14.4",
+    "supernote-typescript": "^0.7.3",
+    "typescript": "5.9",
+    "vitest": "^5.1.2"
+  }
+}
