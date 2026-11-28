@@ -110,13 +110,13 @@ public final class MainActivity extends Activity {
         content.setPadding(pad, pad, pad, pad);
 
         TextView heading = new TextView(this);
-        heading.setText("LinkBridge");
+        heading.setText("Inkhop");
         heading.setTextSize(30);
         heading.setTextColor(Color.BLACK);
         content.addView(heading);
 
         TextView explainer = new TextView(this);
-        explainer.setText("Share a page here, then open LinkBridge in the destination note.");
+        explainer.setText("Share a page here, then open Inkhop in the destination note.");
         explainer.setTextSize(17);
         explainer.setPadding(0, dp(10), 0, dp(16));
         content.addView(explainer);
@@ -267,7 +267,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (!adapter.isMultipleAdvertisementSupported() || adapter.getBluetoothLeAdvertiser() == null) {
-            status.setText("This phone cannot advertise the LinkBridge Bluetooth service.");
+            status.setText("This phone cannot advertise the Inkhop Bluetooth service.");
             return;
         }
 
@@ -333,7 +333,7 @@ public final class MainActivity extends Activity {
         @Override
         public void onStartSuccess(AdvertiseSettings settings) {
             advertising = true;
-            runOnUiThread(() -> status.setText("Ready. Open LinkBridge in the destination note."));
+            runOnUiThread(() -> status.setText("Ready. Open Inkhop in the destination note."));
         }
 
         @Override

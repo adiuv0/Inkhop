@@ -1,6 +1,6 @@
-# LinkBridge Web Links (Obsidian companion)
+# Inkhop (Obsidian companion)
 
-Makes web links that LinkBridge saves in Supernote notes work in [philips/supernote-obsidian-plugin](https://github.com/philips/supernote-obsidian-plugin) without modifying that plugin.
+Makes web links that Inkhop saves in Supernote notes work in [philips/supernote-obsidian-plugin](https://github.com/philips/supernote-obsidian-plugin) without modifying that plugin.
 
 - **Viewer:** clicking a web link in a `.note` (opened directly or embedded) opens it in your browser instead of showing "Linked note not found".
 - **Markdown export:** each page's web links are appended to that page's text as a markdown list, with the label shown on the Supernote page and the exact URL.
@@ -28,4 +28,4 @@ npm test          # unit tests, including the real Nomad fixture in fixtures/sup
 npm run build     # type-checks and writes main.js
 ```
 
-Install by copying `main.js` and `manifest.json` into `<vault>/.obsidian/plugins/linkbridge-web-links/`.
+Install by copying `main.js` and `manifest.json` into `<vault>/.obsidian/plugins/inkhop/`.

@@ -2,7 +2,7 @@
 
 ## Required before posting
 
-- [x] Select `adiuv0/LinkBridge` as the repository target and the MIT License.
+- [x] Select `adiuv0/Inkhop` as the repository target and the MIT License.
 - [x] Generate one long-lived Android release-signing keystore outside the repository.
 - [x] Store its plaintext recovery credentials in a separate password manager or encrypted backup.
 - [x] Build the phone APK with `apps/phone/Build-SignedRelease.ps1`; never distribute the debug APK.

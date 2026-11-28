@@ -67,7 +67,7 @@ class LinkBridgeProbeModule(
       promise: Promise
   ) {
     if (receivePromise != null || receiveGatt != null) {
-      promise.reject("bluetooth_busy", "A LinkBridge Bluetooth operation is already running")
+      promise.reject("bluetooth_busy", "A Inkhop Bluetooth operation is already running")
       return
     }
 
@@ -160,7 +160,7 @@ class LinkBridgeProbeModule(
       val timeout = Runnable {
         finishReceive(
             "receive_timeout",
-            "No queued LinkBridge item was received before the timeout")
+            "No queued Inkhop item was received before the timeout")
       }
       receiveTimeout = timeout
       mainHandler.postDelayed(timeout, timeoutMs.toLong().coerceIn(3_000L, 45_000L))
@@ -173,7 +173,7 @@ class LinkBridgeProbeModule(
   @Synchronized
   fun hasReceipt(itemId: String, promise: Promise) {
     if (itemId.isBlank()) {
-      promise.reject("invalid_item_id", "The LinkBridge item ID is empty")
+      promise.reject("invalid_item_id", "The Inkhop item ID is empty")
       return
     }
     promise.resolve(readReceiptIds().contains(itemId))
@@ -183,7 +183,7 @@ class LinkBridgeProbeModule(
   @Synchronized
   fun recordReceipt(itemId: String, promise: Promise) {
     if (itemId.isBlank()) {
-      promise.reject("invalid_item_id", "The LinkBridge item ID is empty")
+      promise.reject("invalid_item_id", "The Inkhop item ID is empty")
       return
     }
     val ids = readReceiptIds().filterNot { it == itemId }.toMutableList()
@@ -198,7 +198,7 @@ class LinkBridgeProbeModule(
             .putString("saved_item_ids", encoded.toString())
             .commit()
     if (!saved) {
-      promise.reject("receipt_save_failed", "Could not save the LinkBridge insertion receipt")
+      promise.reject("receipt_save_failed", "Could not save the Inkhop insertion receipt")
       return
     }
     promise.resolve(true)
@@ -217,7 +217,7 @@ class LinkBridgeProbeModule(
       return
     }
     if (receiveAckPromise != null) {
-      promise.reject("ack_in_progress", "A LinkBridge acknowledgement is already in progress")
+      promise.reject("ack_in_progress", "A Inkhop acknowledgement is already in progress")
       return
     }
     val characteristic =
@@ -269,7 +269,7 @@ class LinkBridgeProbeModule(
     val pendingReceive = receivePromise
     receivePromise = null
     closeReceiveSession()
-    pendingReceive?.reject("receive_cancelled", "LinkBridge receiving was cancelled")
+    pendingReceive?.reject("receive_cancelled", "Inkhop receiving was cancelled")
     promise.resolve(hadSession)
   }
 
@@ -306,7 +306,7 @@ class LinkBridgeProbeModule(
               receiveGattCallback,
               BluetoothDevice.TRANSPORT_LE)
       if (receiveGatt == null) {
-        finishReceive("gatt_connect_failed", "Could not connect to the LinkBridge phone service")
+        finishReceive("gatt_connect_failed", "Could not connect to the Inkhop phone service")
       }
     } catch (error: Throwable) {
       finishReceive("gatt_connect_failed", error.message ?: "Could not connect to the phone")
@@ -337,7 +337,7 @@ class LinkBridgeProbeModule(
               ?.getCharacteristic(receiveMetadataCharacteristicUuid)
       if (characteristic == null) {
         finishReceive(
-            "metadata_characteristic_missing", "The phone did not expose LinkBridge item metadata")
+            "metadata_characteristic_missing", "The phone did not expose Inkhop item metadata")
         return
       }
       if (!gatt.readCharacteristic(characteristic)) {
@@ -454,12 +454,12 @@ class LinkBridgeProbeModule(
     try {
       val metadata = JSONObject(raw)
       if (metadata.optInt("v", 0) != 1) {
-        finishReceive("unsupported_protocol", "The phone is using an unsupported LinkBridge version")
+        finishReceive("unsupported_protocol", "The phone is using an unsupported Inkhop version")
         return false
       }
       val itemId = metadata.optString("id").trim()
       if (itemId.isEmpty() || itemId.length > 128) {
-        finishReceive("invalid_item_id", "The phone sent an invalid LinkBridge item ID")
+        finishReceive("invalid_item_id", "The phone sent an invalid Inkhop item ID")
         return false
       }
       receivedItemId = itemId
@@ -470,7 +470,7 @@ class LinkBridgeProbeModule(
       receivedRemaining = metadata.optInt("remaining", 0).coerceAtLeast(0)
       return true
     } catch (error: Throwable) {
-      finishReceive("invalid_metadata", "The phone sent malformed LinkBridge metadata")
+      finishReceive("invalid_metadata", "The phone sent malformed Inkhop metadata")
       return false
     }
   }
@@ -498,7 +498,7 @@ class LinkBridgeProbeModule(
       return
     }
     if (url.toByteArray(StandardCharsets.UTF_8).size > 500) {
-      finishReceive("url_too_long", "The phone returned a URL larger than this LinkBridge version supports")
+      finishReceive("url_too_long", "The phone returned a URL larger than this Inkhop version supports")
       return
     }
     deliverReceivedItem(url)
@@ -552,7 +552,7 @@ class LinkBridgeProbeModule(
     if (errorCode != null) {
       promise.reject(errorCode, errorMessage)
     } else {
-      promise.reject("receive_ended", errorMessage ?: "LinkBridge receiving ended")
+      promise.reject("receive_ended", errorMessage ?: "Inkhop receiving ended")
     }
   }
 

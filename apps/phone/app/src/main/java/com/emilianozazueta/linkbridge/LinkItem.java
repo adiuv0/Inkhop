@@ -40,12 +40,12 @@ final class LinkItem {
 
     static LinkItem fromStorageJson(JSONObject json) throws JSONException {
         if (json.getInt("v") != PROTOCOL_VERSION) {
-            throw new JSONException("Unsupported LinkBridge protocol version");
+            throw new JSONException("Unsupported Inkhop protocol version");
         }
         String id = json.getString("id").trim();
         String url = json.getString("url").trim();
         if (id.isEmpty() || !isHttpUrl(url)) {
-            throw new JSONException("Invalid LinkBridge item");
+            throw new JSONException("Invalid Inkhop item");
         }
         return new LinkItem(
             id,

@@ -4,7 +4,7 @@ import {
   normalizeLinkBridgeItem,
 } from './protocol';
 
-describe('LinkBridge protocol', () => {
+describe('Inkhop protocol', () => {
   it('preserves the exact URL while normalizing the title', () => {
     const url = 'https://example.com/Case?escaped=%2B%26%3D#Frag';
     expect(

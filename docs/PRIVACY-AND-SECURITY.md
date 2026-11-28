@@ -2,7 +2,7 @@
 
 ## Data flow
 
-LinkBridge transfers the shared URL and article title directly from the Android phone to the Supernote over a short-lived Bluetooth Low Energy connection. It does not use a relay, cloud service, shared LAN, analytics service, or LinkBridge account.
+Inkhop transfers the shared URL and article title directly from the Android phone to the Supernote over a short-lived Bluetooth Low Energy connection. It does not use a relay, cloud service, shared LAN, analytics service, or Inkhop account.
 
 The Android app has no internet permission. Pending links are stored in the app's private local preferences until the Supernote confirms that the note was saved. Android backup is disabled for the app.
 
@@ -12,11 +12,11 @@ Release packaging removes an upstream Supernote SDK debug statement that would o
 
 ## Current public-beta limitation
 
-LinkBridge 0.5.0 does not yet authenticate the nearby phone at the application layer. The service is advertised only while a link is waiting, and the Supernote scans only while its LinkBridge action is open, which keeps the exposure window short. Nevertheless, a sufficiently close device could theoretically impersonate one side, inject a link, or observe an unprotected Bluetooth session.
+Inkhop does not yet authenticate the nearby phone at the application layer. The service is advertised only while a link is waiting, and the Supernote scans only while its Inkhop action is open, which keeps the exposure window short. Nevertheless, a sufficiently close device could theoretically impersonate one side, inject a link, or observe an unprotected Bluetooth session.
 
 Since 0.5.1 the phone accepts a save confirmation only from the device that read the link's URL, so a second nearby device can no longer make the phone delete a link it never delivered. This narrows the risk but is not authentication: a device that impersonates the Supernote end to end can still read and confirm a link.
 
-Do not use the current beta for secret, credential-bearing, medical, legal, or otherwise sensitive URLs in a hostile radio environment. Authenticated pairing and encrypted sessions are required before calling LinkBridge a stable public release.
+Do not use the current beta for secret, credential-bearing, medical, legal, or otherwise sensitive URLs in a hostile radio environment. Authenticated pairing and encrypted sessions are required before calling Inkhop a stable public release.
 
 ## Responsible reporting
 

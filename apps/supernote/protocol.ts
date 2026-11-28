@@ -23,7 +23,7 @@ function isHttpUrl(value: string): boolean {
 export function normalizeLinkBridgeItem(value: unknown): LinkBridgeItem {
   const item = (value ?? {}) as WireItem;
   if (item.version !== LINKBRIDGE_PROTOCOL_VERSION) {
-    throw new Error('The phone is using an unsupported LinkBridge version.');
+    throw new Error('The phone is using an unsupported Inkhop version.');
   }
   if (typeof item.id !== 'string' || item.id.trim().length === 0) {
     throw new Error('The phone sent a link without an item ID.');

@@ -1,7 +1,7 @@
 {
-  "name": "linkbridge-obsidian-companion",
+  "name": "inkhop-obsidian",
   "version": "0.1.0",
-  "description": "Makes web links sent with LinkBridge clickable in the Supernote Obsidian plugin, without patching it",
+  "description": "Makes web links sent with Inkhop clickable in the Supernote Obsidian plugin, without patching it",
   "private": true,
   "type": "module",
   "scripts": {

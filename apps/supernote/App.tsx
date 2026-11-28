@@ -469,7 +469,7 @@ async function insertItem(item: LinkBridgeItem): Promise<number> {
   } catch (error) {
     // The URL is already safely stored. Do not turn a selection failure into
     // a retry that could insert a duplicate link.
-    console.warn('LinkBridge could not select the inserted link', error);
+    console.warn('Inkhop could not select the inserted link', error);
   }
   return page;
 }
@@ -482,7 +482,7 @@ function App(): React.JSX.Element {
 
   const receiveAndInsertUrl = useCallback(async () => {
     if (!LinkBridgeProbe) {
-      setReceiveStatus('LinkBridge Bluetooth support could not be loaded.');
+      setReceiveStatus('Inkhop Bluetooth support could not be loaded.');
       setBusy(false);
       return;
     }
@@ -554,7 +554,7 @@ function App(): React.JSX.Element {
       if (error instanceof LinkDeliveryError && error.linkSaved) {
         setResultTitle('Link saved');
         setReceiveStatus(
-          `The note is safe, but the phone did not receive confirmation. Reopen LinkBridge to clear the queued retry. ${formatError(
+          `The note is safe, but the phone did not receive confirmation. Reopen Inkhop to clear the queued retry. ${formatError(
             error,
           )}`,
         );
@@ -565,7 +565,7 @@ function App(): React.JSX.Element {
             : `${progress.delivered} links saved`,
         );
         setReceiveStatus(
-          `The next waiting link was not received. Tap Retry or reopen LinkBridge to continue. ${formatError(
+          `The next waiting link was not received. Tap Retry or reopen Inkhop to continue. ${formatError(
             error,
           )}`,
         );
@@ -606,7 +606,7 @@ function App(): React.JSX.Element {
       <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
       <View style={styles.header}>
         <View>
-          <Text style={styles.title}>LinkBridge</Text>
+          <Text style={styles.title}>Inkhop</Text>
           <Text style={styles.subtitle}>Phone → note</Text>
         </View>
         <Pressable
