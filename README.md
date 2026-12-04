@@ -114,8 +114,8 @@ compatibility bundle. To rebuild that legacy bundle, use
 viewer with its licenses, exact modified source, dependency source, and provenance.
 Use `tools/Test-Packaging.ps1`, `tools/Test-ObsidianRestore.ps1`, and
 `tools/test-obsidian-restore.sh` for release-script regression checks. GitHub Actions
-checks the phone, Supernote, packaging, and compatibility builds; no signing secrets
-are needed in CI. The shared plugin packager also supports PowerShell 7 on Linux/macOS.
+checks the phone, Supernote, packaging, restore scripts, and the companion plugin;
+no signing secrets are needed in CI. The legacy compatibility bundle is built by hand. The shared plugin packager also supports PowerShell 7 on Linux/macOS.
 
 ## Contributing and security
 
