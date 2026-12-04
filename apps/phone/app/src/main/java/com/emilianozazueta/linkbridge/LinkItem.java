@@ -9,9 +9,9 @@ import java.util.Locale;
 import java.util.UUID;
 
 final class LinkItem {
-    static final int PROTOCOL_VERSION = 1;
+    static final int PROTOCOL_VERSION = 2;
     static final int MAX_URL_BYTES = 500;
-    static final int MAX_METADATA_BYTES = 500;
+    static final int MAX_METADATA_BYTES = com.linkbridge.protocol.SecureChannel.MAX_CLEAR;
 
     final String id;
     final String url;
@@ -39,7 +39,7 @@ final class LinkItem {
     }
 
     static LinkItem fromStorageJson(JSONObject json) throws JSONException {
-        if (json.getInt("v") != PROTOCOL_VERSION) {
+        if (json.getInt("v") != 1 && json.getInt("v") != PROTOCOL_VERSION) {
             throw new JSONException("Unsupported Inkhop protocol version");
         }
         String id = json.getString("id").trim();
@@ -54,18 +54,19 @@ final class LinkItem {
             json.optLong("createdAt", 0L));
     }
 
+    String metadataJson() throws JSONException {
+        return metadataJson(0);
+    }
+
+    /** {@code remaining} tells the receiver how many more links are queued after this one. */
     String metadataJson(int remaining) throws JSONException {
         String candidateTitle = title;
-        int urlBytes = url.getBytes(StandardCharsets.UTF_8).length;
         while (true) {
-            // "urlBytes" lets the receiver detect a truncated URL read, and
-            // "remaining" tells it how many more links are queued after this one.
             String encoded = new JSONObject()
                 .put("v", PROTOCOL_VERSION)
                 .put("id", id)
                 .put("title", candidateTitle)
                 .put("createdAt", createdAt)
-                .put("urlBytes", urlBytes)
                 .put("remaining", Math.max(0, remaining))
                 .toString();
             if (encoded.getBytes(StandardCharsets.UTF_8).length <= MAX_METADATA_BYTES) {

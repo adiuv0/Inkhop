@@ -1,6 +1,10 @@
 # Installing the Inkhop public beta
 
-Inkhop has three parts: the Android phone app, the Supernote plugin, and external-link compatibility for the Supernote Obsidian plugin.
+The public 0.5.0 release and the current candidate differ. **0.6.0 and later require
+updating both the phone and Supernote**, followed by one-time code pairing. The
+candidate is not yet physically validated or published; do not mix it with a 0.5.x peer.
+
+Inkhop has three parts: the Android phone app, the Supernote plugin, and a companion plugin for the Supernote Obsidian plugin.
 
 ## Requirements
 
@@ -20,7 +24,17 @@ Manta, A5 X, A6 X, Samsung phones, and other Android devices may work but have n
 
 ## 1. Phone
 
-Install `InkhopPhone-<version>.apk` on the Android phone. Android may ask you to allow installation from the app that opened the APK. Inkhop requests only Nearby Devices/Bluetooth access and deliberately has no internet permission.
+Install `InkhopPhone-<version>.apk` on the Android phone. Android may ask you to
+allow installation from the app that opened the APK. Inkhop requests Nearby
+Devices/Bluetooth access. Since 0.6.0 it also has internet permission for optional
+author/title lookup; turn that off in the app if desired. Version 0.5.0 did not
+have internet permission.
+
+Inkhop installs as a new app next to an earlier LinkBridge build, because the rename
+changed the Android application ID. Links still waiting in the LinkBridge outbox and
+its pairing code are not carried over: send or note those links first, pair Inkhop
+once as described below, then uninstall LinkBridge so the two do not advertise at
+the same time. Later Inkhop versions install as ordinary upgrades and keep the outbox.
 
 ## 2. Supernote
 
@@ -30,6 +44,16 @@ Install `InkhopPhone-<version>.apk` on the Android phone. Android may ask you to
 
 Installing a newer Inkhop package upgrades the existing plugin when its version code is higher.
 
+A Supernote that already runs LinkBridge 0.6.0 upgrades in place and keeps its
+saved delivery receipts.
+
+Then pair once: tap **Pair a Supernote / show code** on the phone. Open Inkhop on
+the Supernote and enter the displayed 32-character code (hyphens/spaces optional);
+if the Supernote was paired with an earlier app, use **Change paired phone** there.
+Keep the code private. Subsequent shares require no code entry. **Replace code**
+on the phone revokes the previous pairing; enter the replacement on the Supernote.
+Only devices with that code can decrypt links and acknowledge delivery.
+
 ## 3. Obsidian
 
 Install and enable the normal [Supernote Obsidian plugin](https://github.com/philips/supernote-obsidian-plugin) from Obsidian's community plugins, then add the Inkhop companion plugin next to it. The companion leaves the Supernote plugin untouched, so community-plugin updates keep working.
@@ -38,15 +62,15 @@ Install and enable the normal [Supernote Obsidian plugin](https://github.com/phi
 2. Copy both files into `<vault>/.obsidian/plugins/inkhop/`.
 3. In Obsidian, open **Settings → Community plugins** and enable **Inkhop**.
 
-Clicking a Inkhop link in the Supernote viewer then opens it in your browser, and the Supernote plugin's markdown export lists each page's web links.
+Clicking an Inkhop link in the Supernote viewer then opens it in your browser, and the Supernote plugin's markdown export lists each page's web links.
 
-If you used the 0.5.0 `LinkBridge-Obsidian-Compatibility` bundle, run its restore tool (or reinstall the Supernote plugin from Community plugins) before enabling the companion.
+If you used a `LinkBridge-Obsidian-Compatibility` bundle, run its restore tool (or reinstall the Supernote plugin from Community plugins) before enabling the companion. Close Obsidian first. The restore in the **3.1.2-rev2** bundle (`tools/obsidian-compatibility`) changes only the three code files and preserves current settings; the older 0.5.0 bundle's restore also overwrites `data.json`, so prefer the corrected script.
 
 ## Everyday use
 
 1. Share a web page from Android to **Inkhop**.
 2. Open the destination note and page on the Supernote.
-3. Open **Plugins → Inkhop**.
+3. Open **Plugins → Inkhop**. It receives every link waiting on the phone.
 4. After the link is saved, move the already-selected title with the lasso if desired.
 
 No shared Wi-Fi, server, account, or internet connection on the Supernote is involved.

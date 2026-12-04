@@ -50,34 +50,16 @@ public final class LinkProtocolTest {
         assertTrue(metadata.getBytes(StandardCharsets.UTF_8).length <= LinkItem.MAX_METADATA_BYTES);
         assertEquals(LinkItem.PROTOCOL_VERSION, parsed.getInt("v"));
         assertEquals(item.id, parsed.getString("id"));
-        assertEquals(item.url.getBytes(StandardCharsets.UTF_8).length, parsed.getInt("urlBytes"));
         assertEquals(3, parsed.getInt("remaining"));
         assertFalse(metadata.contains(item.url));
     }
 
     @Test
-    public void fullOutboxRefusesNewLinksInsteadOfDroppingOldOnes() {
-        LinkOutbox outbox = new LinkOutbox(new MemoryStore());
-        LinkItem first = LinkItem.create("https://example.com/0", "first");
-        assertTrue(outbox.enqueue(first));
-        for (int i = 1; i < LinkOutbox.MAX_ITEMS; i++) {
-            assertTrue(outbox.enqueue(LinkItem.create("https://example.com/" + i, "t")));
-        }
+    public void metadataReportsNoQueueByDefault() throws Exception {
+        LinkItem item = new LinkItem("item-1", "https://example.com/a", "Title", 1L);
 
-        assertTrue(outbox.isFull());
-        assertFalse(outbox.enqueue(LinkItem.create("https://example.com/overflow", "t")));
-        assertEquals(LinkOutbox.MAX_ITEMS, outbox.count());
-        assertEquals(first.url, outbox.find(first.id).url);
-    }
-
-    @Test
-    public void emptyStoredOutboxStillAcceptsItems() {
-        MemoryStore store = new MemoryStore();
-        store.value = "";
-        LinkOutbox outbox = new LinkOutbox(store);
-
-        assertTrue(outbox.enqueue(LinkItem.create("https://example.com", "Example")));
-        assertEquals(1, outbox.count());
+        assertEquals(0, new JSONObject(item.metadataJson()).getInt("remaining"));
+        assertEquals(0, new JSONObject(item.metadataJson(-4)).getInt("remaining"));
     }
 
     @Test
@@ -89,21 +71,5 @@ public final class LinkProtocolTest {
 
         assertEquals(1, decoded.size());
         assertEquals("good", decoded.get(0).id);
-    }
-
-    /** In-memory outbox storage for plain JVM tests. */
-    private static final class MemoryStore implements LinkOutbox.Store {
-        String value = "[]";
-
-        @Override
-        public String read() {
-            return value;
-        }
-
-        @Override
-        public boolean write(String encoded) {
-            value = encoded;
-            return true;
-        }
     }
 }

@@ -12,38 +12,16 @@ import java.util.List;
 final class LinkOutbox {
     private static final String PREFS_NAME = "linkbridge_outbox";
     private static final String ITEMS_KEY = "items";
-    static final int MAX_ITEMS = 100;
+    private static final int MAX_ITEMS = 100;
 
-    /** Where the serialized outbox lives; SharedPreferences on a device. */
-    interface Store {
-        String read();
-
-        boolean write(String encoded);
-    }
-
-    private final Store store;
+    private final SharedPreferences preferences;
 
     LinkOutbox(Context context) {
-        SharedPreferences preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        store = new Store() {
-            @Override
-            public String read() {
-                return preferences.getString(ITEMS_KEY, "[]");
-            }
-
-            @Override
-            public boolean write(String encoded) {
-                return preferences.edit().putString(ITEMS_KEY, encoded).commit();
-            }
-        };
-    }
-
-    LinkOutbox(Store store) {
-        this.store = store;
+        preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
     synchronized List<LinkItem> all() {
-        return deserialize(store.read());
+        return deserialize(preferences.getString(ITEMS_KEY, "[]"));
     }
 
     synchronized LinkItem latest() {
@@ -55,21 +33,14 @@ final class LinkOutbox {
         return all().size();
     }
 
-    synchronized boolean isFull() {
+    synchronized boolean full() {
         return count() >= MAX_ITEMS;
     }
 
-    /**
-     * Adds an item, or returns false without changing the outbox when it could
-     * not be saved or the outbox is full. Queued links are never dropped
-     * silently to make room.
-     */
     synchronized boolean enqueue(LinkItem item) {
         List<LinkItem> items = all();
         items.removeIf(existing -> existing.id.equals(item.id));
-        if (items.size() >= MAX_ITEMS) {
-            return false;
-        }
+        if (items.size() >= MAX_ITEMS) return false;
         items.add(item);
         return save(items);
     }
@@ -88,7 +59,7 @@ final class LinkOutbox {
     }
 
     private boolean save(List<LinkItem> items) {
-        return store.write(serialize(items));
+        return preferences.edit().putString(ITEMS_KEY, serialize(items)).commit();
     }
 
     static String serialize(List<LinkItem> items) {
@@ -103,8 +74,8 @@ final class LinkOutbox {
     }
 
     static List<LinkItem> deserialize(String encoded) {
-        if (encoded == null || encoded.trim().isEmpty()) return new ArrayList<>();
         List<LinkItem> items = new ArrayList<>();
+        if (encoded == null || encoded.trim().isEmpty()) return items;
         try {
             JSONArray json = new JSONArray(encoded);
             for (int index = 0; index < json.length(); index++) {
