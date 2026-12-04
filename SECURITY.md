@@ -20,3 +20,8 @@ The project is maintained on a best-effort basis. A report will be acknowledged 
 ## Current beta boundary
 
 Version 0.5.0 does not provide application-level phone authentication or encryption beyond the underlying Bluetooth connection. Its short-lived advertising window reduces exposure but does not eliminate nearby-device impersonation or observation risks. Do not use the beta for sensitive or credential-bearing URLs in a hostile radio environment.
+
+The unpublished 0.6.0 candidate adds code-based trusted-peer onboarding and
+authenticated encryption without a plaintext downgrade. It is not independently
+audited and physical adversarial testing is outstanding. See
+[SECURE-PROTOCOL.md](docs/SECURE-PROTOCOL.md) for its design and explicit limits.

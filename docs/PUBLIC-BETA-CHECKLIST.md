@@ -1,5 +1,22 @@
 # Public beta release checklist
 
+The checked items below record the **historical 0.5.0 release**, not approval to
+publish the current working tree. The 0.6.0 candidate additionally requires:
+
+- [x] Author/title lookup, delivery journal, session isolation, outbox capacity,
+  settings-preserving restore, and fail-closed packaging implemented and tested.
+- [x] Pairing/encrypted protocol implemented; automated forged-read/ACK, wrong-key,
+  tamper/replay, and stale-callback tests pass.
+- [x] Pinned compatibility rebuild includes licenses, source, and provenance.
+- [ ] Install both 0.6.0 apps as upgrades and verify one-time Keystore-backed pairing.
+- [ ] Share the supplied Substack article on cellular, receive with Supernote
+  Wi-Fi off, inspect the author/title, reposition, sync, and click it in Obsidian.
+- [ ] Test Unicode/long labels, dense-page placement, and stable saved link UUIDs.
+- [ ] Interrupt receive/save/ACK, restart, and verify journal recovery without duplicates.
+- [ ] Use a separate untrusted BLE peer and verify no URL disclosure/insertion/ACK.
+- [ ] Complete independent secure-protocol review before claiming stable security.
+- [ ] Run hosted CI, verify final checksums, and explicitly authorize publication.
+
 ## Required before posting
 
 - [x] Select `adiuv0/LinkBridge` as the repository target and the MIT License.
@@ -27,7 +44,7 @@
 
 ## Required before a stable 1.0
 
-- [ ] Authenticated pairing and encrypted Bluetooth sessions.
+- [ ] Physically validate and independently review the 0.6.0 authenticated/encrypted sessions.
 - [ ] Chunked transport for URLs longer than the BLE attribute limit.
 - [ ] Physical verification on additional Supernote and Android models.
 - [ ] A documented support and upgrade policy.

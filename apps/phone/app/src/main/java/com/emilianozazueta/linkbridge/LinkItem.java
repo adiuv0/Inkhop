@@ -9,9 +9,9 @@ import java.util.Locale;
 import java.util.UUID;
 
 final class LinkItem {
-    static final int PROTOCOL_VERSION = 1;
+    static final int PROTOCOL_VERSION = 2;
     static final int MAX_URL_BYTES = 500;
-    static final int MAX_METADATA_BYTES = 500;
+    static final int MAX_METADATA_BYTES = com.linkbridge.protocol.SecureChannel.MAX_CLEAR;
 
     final String id;
     final String url;
@@ -39,7 +39,7 @@ final class LinkItem {
     }
 
     static LinkItem fromStorageJson(JSONObject json) throws JSONException {
-        if (json.getInt("v") != PROTOCOL_VERSION) {
+        if (json.getInt("v") != 1 && json.getInt("v") != PROTOCOL_VERSION) {
             throw new JSONException("Unsupported LinkBridge protocol version");
         }
         String id = json.getString("id").trim();

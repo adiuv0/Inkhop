@@ -1,4 +1,4 @@
-export const LINKBRIDGE_PROTOCOL_VERSION = 1;
+export const LINKBRIDGE_PROTOCOL_VERSION = 2;
 
 export type LinkBridgeItem = {
   version: number;
@@ -35,7 +35,10 @@ export function normalizeLinkBridgeItem(value: unknown): LinkBridgeItem {
     version: LINKBRIDGE_PROTOCOL_VERSION,
     id: item.id.trim(),
     url: item.url.trim(),
-    title: typeof item.title === 'string' ? item.title.replace(/\s+/g, ' ').trim() : '',
+    title:
+      typeof item.title === 'string'
+        ? item.title.replace(/\s+/g, ' ').trim()
+        : '',
     createdAt:
       typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
         ? item.createdAt
@@ -60,5 +63,8 @@ export function makeLinkLabel(
   if (characters.length <= maxCodePoints) {
     return label;
   }
-  return `${characters.slice(0, Math.max(1, maxCodePoints - 1)).join('').trim()}…`;
+  return `${characters
+    .slice(0, Math.max(1, maxCodePoints - 1))
+    .join('')
+    .trim()}…`;
 }
