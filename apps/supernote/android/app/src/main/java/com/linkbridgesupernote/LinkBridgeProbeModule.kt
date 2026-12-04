@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
+import android.os.SystemClock
 import com.facebook.react.bridge.*
 import com.linkbridge.protocol.SecureChannel
 import com.linkbridge.storage.DeliveryStore
@@ -127,6 +128,13 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
     private var metadata: JSONObject? = null
     private var firstUrl: ByteArray? = null
     private var mtu = 23
+    // Milliseconds from the start of the scan to each milestone. Durations only.
+    private val startedAt = SystemClock.elapsedRealtime()
+    private val marks = LinkedHashMap<String, Int>()
+
+    private fun mark(name: String) {
+      if (name !in marks) marks[name] = (SystemClock.elapsedRealtime() - startedAt).toInt()
+    }
 
     /** Dispatch and identity-check even when an event was queued before close/retry. */
     private fun event(block: () -> Unit) {
@@ -159,6 +167,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
 
     private fun connect(result: ScanResult) {
       if (gatt != null) return
+      mark("found")
       scanner.stopScan(scan)
       gatt = result.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
       if (gatt == null) close("connect_failed", "Could not connect to the paired phone.")
@@ -197,6 +206,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
         if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
           close("disconnected", "The phone disconnected. Your queued link can be retried.")
         } else if (newState == BluetoothProfile.STATE_CONNECTED) {
+          mark("connected")
           connection.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
           if (!connection.requestMtu(517)) discover(connection)
           else {
@@ -209,12 +219,14 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       override fun onMtuChanged(connection: BluetoothGatt, value: Int, status: Int) = event {
         if (connection !== gatt) return@event
         if (status == BluetoothGatt.GATT_SUCCESS) mtu = value
+        mark("mtu")
         discover(connection)
       }
 
       override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) = event {
         if (connection !== gatt) return@event
         if (status != BluetoothGatt.GATT_SUCCESS) throw IllegalStateException("Discovery failed")
+        mark("services")
         read(SecureChannel.CHALLENGE)
       }
 
@@ -250,7 +262,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       override fun onCharacteristicWrite(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) = event {
         if (connection !== gatt) return@event
         if (status != BluetoothGatt.GATT_SUCCESS) throw IllegalStateException("Write rejected")
-        if (characteristic.uuid == SecureChannel.AUTH && receive != null) read(SecureChannel.METADATA)
+        if (characteristic.uuid == SecureChannel.AUTH && receive != null) { mark("authenticated"); read(SecureChannel.METADATA) }
         else if (characteristic.uuid == SecureChannel.ACK) {
           val pending = ack ?: return@event
           ack = null
@@ -267,6 +279,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       val uri = java.net.URI(url)
       if (bytes.size > 500 || uri.host == null || uri.scheme !in listOf("http", "https")) throw IllegalStateException("Invalid URL")
       receive = null
+      mark("received")
       armTimeout(45000L, "session_expired", "The secure session expired. Retry to resend confirmation.")
       promise.resolve(Arguments.createMap().apply {
         putInt("version", SecureChannel.VERSION)
@@ -275,6 +288,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
         putDouble("createdAt", meta.optLong("createdAt").toDouble())
         // How many more links the phone still holds; absent from 0.6.0 phones.
         putInt("remaining", meta.optInt("remaining", 0).coerceIn(0, 100))
+        putMap("timing", Arguments.createMap().apply { marks.forEach { (name, elapsed) -> putInt(name, elapsed) } })
         putString("url", url)
       })
     }

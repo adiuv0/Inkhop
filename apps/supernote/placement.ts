@@ -178,3 +178,103 @@ export function findOpenPlacement(
     ) ?? null
   );
 }
+
+export type LazyObstacle = {
+  /** Lowest edge when it is known without reading stroke points, else null. */
+  quickBottom: number | null;
+  /** Exact bounds. This can be slow for handwriting, so it is read on demand. */
+  bounds(): Promise<PageRect>;
+};
+
+/**
+ * Finds a clear link-sized rectangle near `preferredTop`, reading exact bounds
+ * only for the obstacles that can reach the row being tried.
+ *
+ * A full page has hundreds of strokes, and reading every stroke's points takes
+ * many seconds. Rows are tried nearest first, and a row needs exact bounds
+ * only from obstacles whose lowest edge reaches it, so a gap beside the last
+ * lines of writing is found after reading a handful of strokes.
+ */
+export async function findOpenPlacementNearby(
+  pageSize: PageSize,
+  linkSize: LinkSize,
+  obstacles: LazyObstacle[],
+  preferredTop: number,
+  padding = 12,
+  step = 12,
+): Promise<PageRect | null> {
+  const area = getPagePlacementArea(pageSize);
+  const width = Math.min(linkSize.width, area.right - area.left);
+  const height = linkSize.height;
+  const maxLeft = area.right - width;
+  const maxTop = area.bottom - height;
+  if (maxLeft < area.left || maxTop < area.top) {
+    return null;
+  }
+
+  // A stroke's quick bottom ignores pen thickness, so allow for it.
+  const quickSlack = 8;
+  const exact = new Map<number, PageRect | null>();
+  const load = async (index: number) => {
+    exact.set(index, normalizeRect(await obstacles[index].bounds()));
+  };
+
+  const preferred = Math.round(
+    Math.max(area.top, Math.min(preferredTop, maxTop)),
+  );
+  const tops: number[] = [];
+  const reach = Math.max(preferred - area.top, maxTop - preferred);
+  for (let distance = 0; distance <= reach + step; distance += step) {
+    const below = Math.min(preferred + distance, maxTop);
+    const above = Math.max(preferred - distance, area.top);
+    if (!tops.includes(below)) {
+      tops.push(below);
+    }
+    if (!tops.includes(above)) {
+      tops.push(above);
+    }
+  }
+
+  for (const top of tops) {
+    const bandTop = top - padding;
+    const bandBottom = top + height + padding;
+    const candidates: number[] = [];
+    obstacles.forEach((obstacle, index) => {
+      if (
+        obstacle.quickBottom === null ||
+        obstacle.quickBottom + quickSlack > bandTop
+      ) {
+        candidates.push(index);
+      }
+    });
+    await Promise.all(
+      candidates.filter(index => !exact.has(index)).map(load),
+    );
+    const blockers = candidates
+      .map(index => exact.get(index))
+      .filter(
+        (rect): rect is PageRect =>
+          rect !== null &&
+          rect !== undefined &&
+          rect.bottom > bandTop &&
+          rect.top < bandBottom &&
+          rect.right + padding > area.left &&
+          rect.left - padding < area.right,
+      )
+      .sort((a, b) => a.left - b.left);
+
+    let left = area.left;
+    let found = false;
+    for (const blocker of blockers) {
+      if (left + width <= blocker.left - padding) {
+        found = true;
+        break;
+      }
+      left = Math.max(left, blocker.right + padding);
+    }
+    if (found || left <= maxLeft) {
+      return makeRect(left, top, {width, height});
+    }
+  }
+  return null;
+}

@@ -21,6 +21,7 @@ Current candidate features:
 - Android share target and one-shot BLE URL sender
 - durable phone outbox that survives app and Bluetooth interruptions
 - Supernote plugin that receives automatically when opened, and keeps going until every waiting link (up to 25) is saved
+- one full page read per opening and a cheap search for free space, so dense handwritten pages stay quick
 - native `.note` URL insertion on the current page
 - automatic **Author, Article title** labels with the exact URL retained as the destination
 - content-aware placement in the nearest clear space on the page

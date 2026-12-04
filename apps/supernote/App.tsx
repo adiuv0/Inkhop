@@ -16,27 +16,23 @@ import {
   PointUtils,
 } from 'sn-plugin-lib';
 import {
-  findOpenPlacement,
-  getPagePlacementArea,
-  LINK_FONT_SIZE,
-  makeRect,
   pageBottomFromEmrMaxX,
   type PageRect,
   type PageSize,
 } from './placement';
-import {
-  makeLinkLabel,
-  normalizeLinkBridgeItem,
-  type LinkBridgeItem,
-} from './protocol';
+import {normalizeLinkBridgeItem} from './protocol';
 import {
   deliverLink,
   drainQueue,
   LinkDeliveryError,
   recoveryMessage,
-  type DeliverySnapshot,
   type DeliveryJournal,
 } from './delivery';
+import {
+  createPageSession,
+  type PageApi,
+  type PageElement,
+} from './pageSession';
 import {apiResult as getApiResult, requireTrueResult} from './apiResult';
 
 type ProbeModule = {
@@ -47,6 +43,8 @@ type ProbeModule = {
     title: string;
     createdAt: number;
     remaining?: number;
+    /** Milliseconds from the start of the scan to each Bluetooth milestone. */
+    timing?: Record<string, number>;
     deviceName?: string;
     deviceAddress?: string;
     rssi: number;
@@ -87,48 +85,6 @@ function formatError(error: unknown): string {
   }
   return String(error);
 }
-
-type PageElement = {
-  uuid?: string;
-  type?: number;
-  pageNum?: number;
-  numInPage?: number;
-  maxX?: number;
-  thickness?: number;
-  link?: {
-    category?: number;
-    X?: number;
-    Y?: number;
-    width?: number;
-    height?: number;
-    destPath?: string;
-    linkType?: number;
-  } | null;
-  title?: {X?: number; Y?: number; width?: number; height?: number} | null;
-  textBox?: {
-    textRect?: {left?: number; top?: number; right?: number; bottom?: number};
-  } | null;
-  picture?: {
-    rect?: {left?: number; top?: number; right?: number; bottom?: number};
-  } | null;
-  geometry?: {
-    points?: Array<{x?: number; y?: number}>;
-    ellipseCenterPoint?: {x?: number; y?: number} | null;
-    ellipseMajorAxisRadius?: number;
-    ellipseMinorAxisRadius?: number;
-  } | null;
-  fiveStar?: {points?: Array<{x?: number; y?: number}>} | null;
-  stroke?: {
-    points?: {
-      size(): Promise<number>;
-      getRange(
-        startIndex: number,
-        count: number,
-      ): Promise<Array<{x?: number; y?: number}>>;
-      clearCache?(): void;
-    };
-  } | null;
-};
 
 type Point = {x: number; y: number};
 
@@ -346,200 +302,71 @@ async function getElementBounds(
   return {left: 0, top: 0, right: pageSize.width, bottom: pageSize.height};
 }
 
-async function assertDestination(expected: DeliverySnapshot): Promise<void> {
-  const filePath = getApiResult<string>(
-    await PluginCommAPI.getCurrentFilePath(),
-    'Get current file',
-  );
-  const page = getApiResult<number>(
-    await PluginCommAPI.getCurrentPageNum(),
-    'Get current page',
-  );
-  if (filePath !== expected.filePath || page !== expected.page) {
-    throw new Error(
-      'Reopen the original note and page before retrying this delivery.',
-    );
-  }
-}
-
-async function inspectItem(
-  item: LinkBridgeItem,
-  expected?: DeliverySnapshot,
-): Promise<DeliverySnapshot> {
-  const filePath = getApiResult<string>(
-    await PluginCommAPI.getCurrentFilePath(),
-    'Get current file',
-  );
-  const page = getApiResult<number>(
-    await PluginCommAPI.getCurrentPageNum(),
-    'Get current page',
-  );
-  const target = expected ?? {filePath, page, linkIds: []};
-  await assertDestination(target);
-  // Flush any surviving unsaved insertion before comparing the durable baseline.
-  requireTrueResult(await PluginNoteAPI.saveCurrentNote(), 'Save current note');
-  await assertDestination(target);
-  const elements = getApiResult<PageElement[]>(
-    await PluginFileAPI.getElements(page, filePath),
-    'Read saved links',
-  );
-  const linkIds = elements
-    .filter(
-      element =>
-        element.link?.linkType === 4 && element.link?.destPath === item.url,
-    )
-    .map(element => {
-      if (!element.uuid) {
-        throw new Error(
-          'This firmware does not expose stable link identifiers. Nothing can be safely confirmed.',
-        );
-      }
-      return element.uuid;
-    });
-  if (new Set(linkIds).size !== linkIds.length) {
-    throw new Error('The page returned ambiguous link identifiers.');
-  }
-  return {filePath, page, linkIds};
-}
-
-async function insertItem(
-  item: LinkBridgeItem,
-  expected: DeliverySnapshot,
-  assertActive: () => void,
-): Promise<number> {
-  const {url} = item;
-  const fullLabel = makeLinkLabel(item.title, url, 160);
-  await assertDestination(expected);
-  const filePath = getApiResult<string>(
-    await PluginCommAPI.getCurrentFilePath(),
-    'Get current file',
-  );
-  const page = getApiResult<number>(
-    await PluginCommAPI.getCurrentPageNum(),
-    'Get current page',
-  );
-  const pageSize = getApiResult<{width: number; height: number}>(
-    await PluginFileAPI.getPageSize(filePath, page),
-    'Get page size',
-  );
-  const elements = getApiResult<PageElement[]>(
-    await PluginFileAPI.getElements(page, filePath),
-    'Read current page layout',
-  );
-
-  const placementArea = getPagePlacementArea(pageSize);
-  if (!LinkBridgeProbe) {
-    throw new Error('Native text measurement is unavailable.');
-  }
-  const measured = await LinkBridgeProbe.measureLabel(
-    fullLabel,
-    LINK_FONT_SIZE,
-    placementArea.right - placementArea.left,
-  );
-  const label = measured.label;
-  const linkSize = {
-    width: Math.min(
-      placementArea.right - placementArea.left,
-      Math.max(pageSize.width * 0.22, measured.width),
+/** The device calls behind the page session, kept here so it stays testable. */
+const pageApi: PageApi = {
+  currentDestination: async () => ({
+    filePath: getApiResult<string>(
+      await PluginCommAPI.getCurrentFilePath(),
+      'Get current file',
     ),
-    height: measured.height,
-  };
-  const quickBottoms = elements.map(element =>
-    getQuickElementBottom(element, pageSize),
-  );
-  const allElementsMeasured = quickBottoms.every(
-    (bottom): bottom is number => bottom !== null,
-  );
-  const occupiedBottom = Math.max(
-    0,
-    ...quickBottoms.filter((bottom): bottom is number => bottom !== null),
-  );
-  const preferredTop = Math.max(placementArea.top, occupiedBottom + 18);
-
-  let linkRect: PageRect | null = null;
-  if (
-    allElementsMeasured &&
-    preferredTop + linkSize.height <= placementArea.bottom
-  ) {
-    linkRect = makeRect(placementArea.left, preferredTop, linkSize);
-  } else {
-    const elementBounds = await Promise.all(
-      elements.map(element => getElementBounds(element, pageSize)),
-    );
-    linkRect = findOpenPlacement(
-      pageSize,
-      linkSize,
-      elementBounds,
-      preferredTop,
-    );
-  }
-
-  if (!linkRect) {
-    throw new Error('No clear spot on this page is large enough for the link.');
-  }
-
-  await assertDestination(expected);
-  assertActive();
-  const insertResult = await PluginNoteAPI.insertTextLink({
-    destPath: url,
-    destPage: 0,
-    style: 1,
-    linkType: 4,
-    rect: linkRect,
-    fontSize: LINK_FONT_SIZE,
-    fullText: fullLabel,
-    showText: label,
-    isItalic: 0,
-  });
-  getApiResult<number>(insertResult, 'Insert URL link');
-  requireTrueResult(await PluginNoteAPI.saveCurrentNote(), 'Save current note');
-
-  try {
-    const refreshedElements = getApiResult<PageElement[]>(
+    page: getApiResult<number>(
+      await PluginCommAPI.getCurrentPageNum(),
+      'Get current page',
+    ),
+  }),
+  saveNote: async () =>
+    requireTrueResult(
+      await PluginNoteAPI.saveCurrentNote(),
+      'Save current note',
+    ),
+  readElements: async (filePath, page) =>
+    getApiResult<PageElement[]>(
       await PluginFileAPI.getElements(page, filePath),
-      'Read inserted link',
+      'Read saved page',
+    ),
+  readPageSize: async (filePath, page) =>
+    getApiResult<PageSize>(
+      await PluginFileAPI.getPageSize(filePath, page),
+      'Get page size',
+    ),
+  readElementNums: async (filePath, page) => {
+    const nums = getApiResult<unknown>(
+      await PluginFileAPI.getElementNumList(filePath, page),
+      'Read element list',
     );
-    const insertedLink = refreshedElements
-      .filter(
-        element =>
-          (element.link?.category ?? 0) === 0 &&
-          element.link?.linkType === 4 &&
-          element.link?.destPath === url,
-      )
-      .sort((a, b) => (b.numInPage ?? -1) - (a.numInPage ?? -1))[0]?.link;
-    const lassoRect = insertedLink
-      ? {
-          left: Math.max(0, (insertedLink.X ?? linkRect.left) - 8),
-          top: Math.max(0, (insertedLink.Y ?? linkRect.top) - 8),
-          right: Math.min(
-            pageSize.width,
-            (insertedLink.X ?? linkRect.left) +
-              (insertedLink.width ?? linkSize.width) +
-              8,
-          ),
-          bottom: Math.min(
-            pageSize.height,
-            (insertedLink.Y ?? linkRect.top) +
-              (insertedLink.height ?? linkSize.height) +
-              8,
-          ),
-        }
-      : linkRect;
+    return Array.isArray(nums) ? (nums as number[]) : null;
+  },
+  readElement: async (filePath, page, num) =>
+    getApiResult<PageElement | null>(
+      await PluginFileAPI.getElement(filePath, page, num),
+      'Read inserted link',
+    ),
+  measureLabel: async (text, fontSize, maxWidth) => {
+    if (!LinkBridgeProbe) {
+      throw new Error('Native text measurement is unavailable.');
+    }
+    return LinkBridgeProbe.measureLabel(text, fontSize, maxWidth);
+  },
+  insertTextLink: async link => {
+    getApiResult<number>(
+      await PluginNoteAPI.insertTextLink(link),
+      'Insert URL link',
+    );
+  },
+  select: async rect => {
     getApiResult<boolean>(
-      await PluginCommAPI.lassoElements(lassoRect),
+      await PluginCommAPI.lassoElements(rect),
       'Select inserted link',
     );
     getApiResult<boolean>(
       await PluginCommAPI.setLassoBoxState(0),
       'Show link selection',
     );
-  } catch (error) {
-    // The URL is already safely stored. Do not turn a selection failure into
-    // a retry that could insert a duplicate link.
-    console.warn('Inkhop could not select the inserted link', error);
-  }
-  return page;
-}
+  },
+  staticBounds: getStaticElementBounds,
+  quickBottom: getQuickElementBottom,
+  exactBounds: getElementBounds,
+};
 
 function App(): React.JSX.Element {
   const [receiveStatus, setReceiveStatus] = useState('Receiving link…');
@@ -567,6 +394,7 @@ function App(): React.JSX.Element {
     setReceiveStatus('Receiving link…');
     let sessionOpen = false;
     const progress = {delivered: 0, inserted: 0};
+    const pageSession = createPageSession(pageApi);
     const assertActive = () => {
       if (cancelled.current) {
         throw new Error('Receiving was cancelled.');
@@ -593,11 +421,15 @@ function App(): React.JSX.Element {
             await delay(NEXT_ITEM_DELAY_MS);
             assertActive();
           }
+          const receiveStarted = Date.now();
           const received = await LinkBridgeProbe.receiveItem(
             index === 0 ? 15000 : NEXT_ITEM_TIMEOUT_MS,
           );
+          const receiveMs = Date.now() - receiveStarted;
           sessionOpen = true;
           const item = normalizeLinkBridgeItem(received);
+          const deliverStarted = Date.now();
+          let ackMs = 0;
           const delivery = await deliverLink(item, {
             readJournal: async itemId => {
               const encoded = await LinkBridgeProbe.readJournal(itemId);
@@ -606,14 +438,31 @@ function App(): React.JSX.Element {
             beginJournal: entry =>
               LinkBridgeProbe.beginJournal(JSON.stringify(entry)),
             completeJournal: itemId => LinkBridgeProbe.completeJournal(itemId),
-            inspect: inspectItem,
-            insert: async (linkItem, expected) => {
-              await insertItem(linkItem, expected, assertActive);
+            inspect: pageSession.inspect,
+            insert: (linkItem, expected) =>
+              pageSession.insert(linkItem, expected, assertActive),
+            acknowledge: async itemId => {
+              const ackStarted = Date.now();
+              try {
+                return await LinkBridgeProbe.acknowledgeItem(itemId);
+              } finally {
+                ackMs = Date.now() - ackStarted;
+              }
             },
-            acknowledge: itemId => LinkBridgeProbe.acknowledgeItem(itemId),
             assertActive,
           });
           sessionOpen = false;
+          // Durations and choices only, never URLs or titles.
+          console.log(
+            `InkhopTiming ${JSON.stringify({
+              link: index + 1,
+              receiveMs,
+              bluetooth: received.timing ?? null,
+              deliverMs: Date.now() - deliverStarted,
+              ackMs,
+              ...pageSession.takeTimings(),
+            })}`,
+          );
           return {
             inserted: delivery.inserted,
             remaining:
@@ -623,6 +472,8 @@ function App(): React.JSX.Element {
         MAX_ITEMS_PER_OPEN,
         progress,
       );
+      // Select the last link once everything is saved, so it can be moved.
+      await pageSession.selectLastInserted();
       setResultTitle('Saved');
       if (progress.delivered > 1) {
         setReceiveStatus(`${progress.inserted} links added and saved.`);
@@ -645,6 +496,7 @@ function App(): React.JSX.Element {
           // Preserve the original, more useful failure below.
         }
       }
+      await pageSession.selectLastInserted();
       if (error instanceof LinkDeliveryError) {
         setResultTitle(
           error.receiptSaved ? 'Link saved' : 'Delivery needs attention',

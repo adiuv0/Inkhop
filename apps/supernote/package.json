@@ -1,6 +1,6 @@
 {
   "name": "InkhopSupernote",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Offline phone-to-Supernote URL transfer over Bluetooth",
   "private": true,
   "scripts": {

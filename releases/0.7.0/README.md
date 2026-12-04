@@ -82,3 +82,29 @@ Everything listed as outstanding for 0.6.0 still applies. In addition:
    next insertion.
 4. Fold or rotate the phone during a send and relaunch the app from Recents; the
    link must not be queued twice.
+
+## Supernote plugin 0.7.1: faster saves
+
+Only the plugin changed; the phone app stays at 0.7.0 and the protocol is the same.
+
+On a page with about 620 handwriting strokes, one read of all page elements took
+about three seconds on the Nomad, and 0.7.0 did four of them per link. On a page
+written to the bottom it also read the points of every stroke to look for free space.
+
+- The page is read in full once per opening and kept current as links are added,
+  instead of four times per link.
+- After inserting, the note is saved once and only the newly added element is read
+  back, using the page's element numbers. If the page did not grow by exactly that
+  one link, the whole page is read again as before.
+- A second and later link in the same opening reuses the page after a cheap check
+  that nothing was added or removed.
+- On a full page, free space is searched row by row from the bottom, and exact
+  stroke bounds are read only for strokes that can reach the row being tried.
+- With several links, only the last one is lasso-selected, after everything is saved.
+- Each link logs one `InkhopTiming` line with durations for the Bluetooth phases
+  and the page work. It contains no addresses or titles.
+
+Recovery is unchanged: the journal, the save that must succeed, and the readback
+from the note file all still gate the confirmation, and an interrupted delivery is
+still resolved from a full page read. 42 Jest tests pass, including a simulated
+note page for the new page handling. Not yet timed on a device.

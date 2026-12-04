@@ -67,7 +67,9 @@ actual negotiated MTU. Readable records use GATT long reads when necessary.
 Before insertion, flush the note and durably journal the item ID, URL, original
 file/page, and IDs of links to that URL already on the page. After insertion,
 require `{success:true,result:true}` from note save and read back exactly one new
-matching link ID. Only then atomically replace the pending journal with a saved
+matching link ID. Since plugin 0.7.1 the readback fetches just the one element that
+the saved page gained, and rereads the whole page whenever the page did not grow by
+exactly that one link. Only then atomically replace the pending journal with a saved
 ID and send the authenticated ACK. The phone removes its item only after
 validating that ACK and successfully committing the outbox update.
 
