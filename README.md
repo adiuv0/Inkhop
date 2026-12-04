@@ -1,56 +1,90 @@
-# LinkBridge
+# Inkhop
 
-[![GitHub release](https://img.shields.io/github/v/release/adiuv0/LinkBridge?include_prereleases&label=release)](https://github.com/adiuv0/LinkBridge/releases)
+[![GitHub release](https://img.shields.io/github/v/release/adiuv0/Inkhop?include_prereleases&label=release)](https://github.com/adiuv0/Inkhop/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-LinkBridge sends a web URL directly from an Android phone to the open page of a Supernote note over Bluetooth Low Energy. The phone may use cellular data and the Supernote does not need Wi-Fi or an internet connection.
+Inkhop sends a web URL directly from an Android phone to the open page of a Supernote note over Bluetooth Low Energy. The phone may use cellular data and the Supernote does not need Wi-Fi or an internet connection.
 
-The received URL is saved as a native external link inside the `.note` file. When the Supernote Partner app later transfers that file to the computer, the patched Supernote Obsidian plugin renders the URL as a clickable web link.
+The received URL is saved as a native external link inside the `.note` file. When the Supernote Partner app later transfers that file to the computer, a small companion plugin makes it a clickable web link in the Supernote Obsidian plugin, which itself stays unmodified.
 
 ## Current status
 
-This repository contains a physically tested public beta for the Supernote Nomad and Android:
+The published **0.5.0 beta** was physically tested on a Nomad and Android phone.
+The working tree now contains an **unpublished 0.7.0 candidate**. It combines the
+0.6.0 review fixes below (installed on a Pixel and Nomad in September 2026 but never
+published) with receiving every waiting link in one opening, the Obsidian companion
+plugin, and the rename from LinkBridge to Inkhop. It still needs a fresh on-device
+test before release.
+
+Current candidate features:
 
 - Android share target and one-shot BLE URL sender
 - durable phone outbox that survives app and Bluetooth interruptions
-- Supernote plugin that receives automatically when opened
+- Supernote plugin that receives automatically when opened, and keeps going until every waiting link (up to 25) is saved
+- one full page read per opening and a cheap search for free space, so dense handwritten pages stay quick
 - native `.note` URL insertion on the current page
-- compact article-title display with the exact URL retained as the destination
+- automatic **Author, Article title** labels with the exact URL retained as the destination
 - content-aware placement in the nearest clear space on the page
 - automatic lasso selection so the new link can be repositioned immediately
-- save-confirmed delivery acknowledgements and receipt-based duplicate prevention
+- save/readback-confirmed delivery and journal-based interrupted-delivery recovery
+- one-time trusted-device pairing and authenticated, encrypted BLE sessions
 - exact URL preservation, including case, escaping, query strings, and fragments
-- external-link support for `philips/supernote-obsidian-plugin`
+- an Obsidian companion plugin that opens these links from `philips/supernote-obsidian-plugin` and adds them to its markdown export, without patching it
 
-The phone-to-Nomad transfer has been tested without a shared network. A physical round trip completed in about 2.8 seconds during development.
+The 0.5.0 phone-to-Nomad transfer was tested without a shared network. Its physical
+round trip took about 2.8 seconds; that timing does not cover the later metadata
+lookup or secure handshake.
 
 ## Everyday workflow
 
-1. On the phone, use the browser's **Share** action and choose **LinkBridge**.
-2. LinkBridge saves the item to its phone outbox and waits for the Supernote.
+First install the phone app and the Supernote plugin together, tap **Pair a
+Supernote / show code** on the phone, and enter its 32-character code in Inkhop on
+the Supernote. This is one-time setup; existing system Bluetooth pairing alone is
+not sufficient.
+
+1. On the phone, use the browser's **Share** action and choose **Inkhop**.
+2. Inkhop saves the item to its phone outbox and waits for the Supernote.
 3. Open the destination note and page on the Supernote.
-4. Open **Plugins → LinkBridge**. Receiving starts automatically.
-5. LinkBridge inserts and saves the link, records a delivery receipt, confirms success to the phone, selects the link, and closes automatically. Move the selected link with the lasso tool if desired.
+4. Open **Plugins → Inkhop**. Receiving starts automatically.
+5. Inkhop inserts and saves the link, records a delivery receipt, confirms success to the phone, selects the link, and closes automatically. If more links are waiting on the phone, it receives them one after another first. Move the selected link with the lasso tool if desired.
 6. Continue using the Supernote Partner app and the Obsidian Supernote plugin normally. Repositioning preserves the native external link and its Obsidian click target.
 
-The phone removes an item from its outbox only after the Supernote confirms that the note was saved. If a transfer times out or either device disconnects, the link remains queued and can be retried. A retry of an already saved item is acknowledged without inserting a duplicate.
+The phone removes an item only after an authenticated save confirmation or explicit
+discard. If interrupted, reopen the original note/page and retry: the receiver checks
+its journal and saved link IDs before inserting. Ambiguous state stops for attention.
+Do not move/delete an unconfirmed insertion before retry. A full 100-item outbox
+rejects new items explicitly instead of evicting an unsent link.
+
+### Author and title labels
+
+When sharing, the phone reads public HTTPS metadata, following Substack redirects,
+and combines the byline with the article title. For example:
+**Bentham's Bulldog, Insects Matter More Than People**. Publisher names are not
+substituted for missing authors. Lookup has a six-second UI deadline; offline or
+blocked pages fall back to the shared title, article slug, or hostname. You can edit
+the label or disable **Look up author and title online (phone data)**. The original
+URL stays clickable and the Supernote remains offline. See [privacy details](docs/PRIVACY-AND-SECURITY.md).
+
+Previously inserted links are unchanged. 0.6.0 and later do **not** communicate with
+a 0.5.x peer; update both ends. Stored outbox items and completed receipts are preserved.
 
 ## Installation
 
-Download the three files attached to the [0.5.0 public-beta release](https://github.com/adiuv0/LinkBridge/releases/tag/v0.5.0), then follow [docs/INSTALL.md](docs/INSTALL.md) for the phone, Supernote, and temporary Obsidian compatibility steps.
+Download the three files attached to the [0.5.0 public-beta release](https://github.com/adiuv0/Inkhop/releases/tag/v0.5.0), then follow [docs/INSTALL.md](docs/INSTALL.md) for the phone, Supernote, and Obsidian steps. The 0.5.0 files still use the project's earlier name, LinkBridge.
 
-Do not distribute an Android debug APK. Public phone builds must be created with `apps/phone/Build-SignedRelease.ps1` and a long-lived release-signing key. The compatibility installer backs up the user's existing Obsidian plugin and includes a restore tool.
+Do not distribute an Android debug APK. Public phone builds must be created with `apps/phone/Build-SignedRelease.ps1` and a long-lived release-signing key.
 
 ## Public-beta limitations
 
 - URLs are limited to 500 UTF-8 bytes.
-- The BLE service is intentionally short-lived but does not yet authenticate a paired phone.
-- The phone outbox keeps up to 100 items, but the current Supernote action receives one item at a time.
-- LinkBridge refuses to insert only when it cannot find a clear area large enough for the actual rendered link.
-- Partner-app synchronization was not modified; LinkBridge relies on the user's existing sync workflow.
-- The Obsidian changes are installed locally and are not yet an upstream release of the community plugin.
+- Published 0.5.x lacks application-level authentication. The candidate adds pairing and encryption but still requires physical security/interoperability testing.
+- The phone outbox holds up to 100 links and refuses new ones when full rather than dropping old ones. One opening of the Supernote action receives every waiting link, up to 25, using one secure session per link. That loop is covered by automated tests only and still needs a device check.
+- Placement uses native Android font measurement and padding, with a Unicode-safe shortened display label when needed. The Supernote renderer may differ; long/CJK/emoji labels still need physical checks.
+- Partner-app synchronization was not modified; Inkhop relies on the user's existing sync workflow.
+- The Obsidian companion relies on extension points the Supernote plugin marks as unstable. If a future Supernote plugin release changes them, links fall back to showing its usual "note not found" message until the companion is updated.
 
-Before a stable 1.0, add application-level pairing/authentication, encrypted sessions, and chunking for long URLs. See [docs/PRIVACY-AND-SECURITY.md](docs/PRIVACY-AND-SECURITY.md) for the current threat model.
+Before stable 1.0, complete physical adversarial testing and independent review of
+the secure protocol; longer URLs remain future work. See [the protocol and limits](docs/SECURE-PROTOCOL.md).
 
 ## Verification
 
@@ -59,6 +93,8 @@ The repository includes a real Nomad fixture under `fixtures/supernote`. Parser 
 To rebuild the Supernote package from `apps/supernote`:
 
 ```powershell
+npm ci
+npm test -- --runInBand
 npm run lint
 npx tsc --noEmit
 npm run build:plugin
@@ -73,6 +109,15 @@ Initialize the permanent signing identity once (it is stored outside this reposi
 
 Back up the recovery credentials created by the initialization script in a separate password manager or encrypted store. Never commit the keystore or recovery files.
 
+The Obsidian companion in `apps/obsidian-companion` replaces the older patched
+compatibility bundle. To rebuild that legacy bundle, use
+`tools/Build-ObsidianCompatibility.ps1`, which builds the pinned compatibility
+viewer with its licenses, exact modified source, dependency source, and provenance.
+Use `tools/Test-Packaging.ps1`, `tools/Test-ObsidianRestore.ps1`, and
+`tools/test-obsidian-restore.sh` for release-script regression checks. GitHub Actions
+checks the phone, Supernote, packaging, restore scripts, and the companion plugin;
+no signing secrets are needed in CI. The legacy compatibility bundle is built by hand. The shared plugin packager also supports PowerShell 7 on Linux/macOS.
+
 ## Contributing and security
 
 Bug reports and focused improvements are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Please use test URLs and remove private note names, device addresses, and account information from diagnostics.
@@ -81,4 +126,7 @@ Do not open a public issue for a suspected security vulnerability. Follow [SECUR
 
 ## License
 
-LinkBridge is available under the [MIT License](LICENSE).
+Inkhop-authored code is [MIT](LICENSE). Third-party components retain their
+licenses. The legacy Obsidian compatibility bundle combines the MIT viewer and a
+GPL-3.0-or-later parser and is redistributed under GPL-3.0-or-later, with source
+and notices included; it is not wholly MIT.

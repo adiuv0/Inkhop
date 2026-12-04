@@ -2,6 +2,7 @@ package com.emilianozazueta.linkbridge;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
@@ -23,6 +24,7 @@ import android.os.Bundle;
 import android.os.ParcelUuid;
 import android.text.InputType;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -32,18 +34,26 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import com.linkbridge.protocol.SecureChannel;
+import com.linkbridge.storage.PairingStore;
 
 public final class MainActivity extends Activity {
     private static final int PERMISSION_REQUEST = 701;
+    private static final String STATE_ACTIVE_ITEM_ID = "activeItemId";
     private static final Pattern HTTP_URL = Pattern.compile("https?://\\S+");
 
-    public static final UUID SERVICE_UUID = UUID.fromString("7e57a001-6e88-4a5c-9f8b-7f9b46351a10");
-    public static final UUID URL_UUID = UUID.fromString("7e57a002-6e88-4a5c-9f8b-7f9b46351a10");
-    public static final UUID METADATA_UUID = UUID.fromString("7e57a003-6e88-4a5c-9f8b-7f9b46351a10");
-    public static final UUID ACK_UUID = UUID.fromString("7e57a004-6e88-4a5c-9f8b-7f9b46351a10");
+    public static final UUID SERVICE_UUID = SecureChannel.SERVICE;
+    public static final UUID URL_UUID = SecureChannel.URL_FIRST;
+    public static final UUID METADATA_UUID = SecureChannel.METADATA;
+    public static final UUID ACK_UUID = SecureChannel.ACK;
 
     private EditText titleInput;
     private EditText urlInput;
@@ -55,17 +65,50 @@ public final class MainActivity extends Activity {
     private LinkOutbox outbox;
     private LinkItem activeItem;
     private LinkItem pendingPermissionItem;
-    private boolean advertising;
+    private CheckBox fetchTitles;
+    private final ExecutorService titleExecutor = Executors.newSingleThreadExecutor();
+    private Future<?> titleTask;
+    private Runnable titleTimeout;
+    private long titleGeneration;
+    private long transportGeneration;
+    private AdvertiseCallback advertiseCallback;
+    private PairingStore pairing;
+    private byte[] pairingSecret;
+    private final Map<String, PeerSession> peers = new HashMap<>();
+
+    private static final class PeerSession {
+        final SecureChannel.Handshake handshake = new SecureChannel.Handshake();
+        final Map<UUID, byte[]> records = new HashMap<>();
+        SecureChannel channel;
+    }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         outbox = new LinkOutbox(this);
+        pairing = new PairingStore(this);
         buildUi();
         BluetoothManager manager = getSystemService(BluetoothManager.class);
         adapter = manager == null ? null : manager.getAdapter();
         showLatestItem();
-        handleIntent(getIntent());
+        // ACTION_SEND is replayed on recreation and when relaunched from Recents;
+        // the durable outbox already owns it, so handle a share only once.
+        boolean launchedFromHistory =
+            (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        if (state == null) {
+            if (!launchedFromHistory) handleIntent(getIntent());
+        } else {
+            String activeId = state.getString(STATE_ACTIVE_ITEM_ID);
+            LinkItem resumed = activeId == null ? null : outbox.find(activeId);
+            if (resumed != null) prepareSending(resumed);
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        LinkItem item = activeItem;
+        if (item != null) state.putString(STATE_ACTIVE_ITEM_ID, item.id);
     }
 
     @Override
@@ -82,13 +125,13 @@ public final class MainActivity extends Activity {
         content.setPadding(pad, pad, pad, pad);
 
         TextView heading = new TextView(this);
-        heading.setText("LinkBridge");
+        heading.setText("Inkhop");
         heading.setTextSize(30);
         heading.setTextColor(Color.BLACK);
         content.addView(heading);
 
         TextView explainer = new TextView(this);
-        explainer.setText("Share a page here, then open LinkBridge in the destination note.");
+        explainer.setText("Share a page here, then open Inkhop in the destination note.");
         explainer.setTextSize(17);
         explainer.setPadding(0, dp(10), 0, dp(16));
         content.addView(explainer);
@@ -104,6 +147,15 @@ public final class MainActivity extends Activity {
         urlInput.setSingleLine(false);
         urlInput.setMinLines(2);
         content.addView(urlInput, new LinearLayout.LayoutParams(-1, -2));
+
+        fetchTitles = new CheckBox(this);
+        fetchTitles.setText("Look up author and title online (phone data)");
+        fetchTitles.setChecked(getPreferences(MODE_PRIVATE).getBoolean("fetch_titles", true));
+        fetchTitles.setOnCheckedChangeListener((button, checked) -> {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("fetch_titles", checked).apply();
+            if (titleTask != null) stopSending("Title lookup stopped. Tap Send when ready.");
+        });
+        content.addView(fetchTitles, new LinearLayout.LayoutParams(-1, -2));
 
         Button start = new Button(this);
         start.setText("Send to Supernote");
@@ -121,6 +173,11 @@ public final class MainActivity extends Activity {
         discard.setText("Discard this link");
         discard.setOnClickListener(v -> discardLatest());
         content.addView(discard, new LinearLayout.LayoutParams(-1, -2));
+
+        Button pair = new Button(this);
+        pair.setText("Pair a Supernote / show code");
+        pair.setOnClickListener(v -> showPairing());
+        content.addView(pair, new LinearLayout.LayoutParams(-1, -2));
 
         status = new TextView(this);
         status.setText("Ready.");
@@ -144,11 +201,14 @@ public final class MainActivity extends Activity {
         if (!Intent.ACTION_SEND.equals(intent.getAction()) || !"text/plain".equals(intent.getType())) {
             return;
         }
-        String shared = intent.getStringExtra(Intent.EXTRA_TEXT);
+        CharSequence sharedValue = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
+        String shared = sharedValue == null ? null : sharedValue.toString();
         if (shared == null || shared.trim().isEmpty()) return;
 
         String url = extractUrl(shared);
-        String title = intent.getStringExtra(Intent.EXTRA_SUBJECT);
+        String title = ArticleTitles.fromShare(
+            intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            intent.getStringExtra(Intent.EXTRA_TITLE), shared, url);
         if (!LinkItem.isHttpUrl(url)) {
             urlInput.setText(url);
             status.setText("The shared text did not contain a complete web address.");
@@ -162,22 +222,19 @@ public final class MainActivity extends Activity {
 
         LinkItem item = LinkItem.create(url, title);
         if (!outbox.enqueue(item)) {
-            status.setText("Could not save this link to the phone outbox.");
+            status.setText(outbox.full() ? "Outbox full (100 links). Send or discard one first." : "Could not save this link to the phone outbox.");
             return;
         }
         showItem(item);
         updateOutboxStatus();
-        startSending(item);
+        prepareSending(item, true);
     }
 
     static String extractUrl(String text) {
         Matcher matcher = HTTP_URL.matcher(text == null ? "" : text.trim());
         if (!matcher.find()) return text == null ? "" : text.trim();
-        String candidate = matcher.group();
-        while (!candidate.isEmpty() && ".,;!?".indexOf(candidate.charAt(candidate.length() - 1)) >= 0) {
-            candidate = candidate.substring(0, candidate.length() - 1);
-        }
-        return candidate;
+        // Punctuation can be part of a query or fragment. Never silently rewrite it.
+        return matcher.group();
     }
 
     private void sendFromFields() {
@@ -197,12 +254,67 @@ public final class MainActivity extends Activity {
             : LinkItem.create(url, cleanedTitle);
         if (latest == null || !latest.id.equals(item.id)) {
             if (!outbox.enqueue(item)) {
-                status.setText("Could not save this link to the phone outbox.");
+                status.setText(outbox.full() ? "Outbox full (100 links). Send or discard one first." : "Could not save this link to the phone outbox.");
                 return;
             }
         }
         updateOutboxStatus();
-        startSending(item);
+        prepareSending(item);
+    }
+
+    private void prepareSending(LinkItem item) {
+        prepareSending(item, false);
+    }
+
+    private void prepareSending(LinkItem item, boolean enrichShare) {
+        stopSending(null);
+        showItem(item);
+        if ((!enrichShare && !ArticleTitles.useful(item.title, item.url).isEmpty()) ||
+            !fetchTitles.isChecked() || !ArticleTitleFetcher.canFetch(item.url)) {
+            finishTitleLookup(item, "", titleGeneration);
+            return;
+        }
+        long generation = titleGeneration;
+        status.setText("Looking up author and title… You can edit the label yourself.");
+        titleTimeout = () -> finishTitleLookup(item, "", generation, enrichShare);
+        status.postDelayed(titleTimeout, ArticleTitleFetcher.TIMEOUT_MS);
+        titleTask = titleExecutor.submit(() -> {
+            String title = new ArticleTitleFetcher().fetch(item.url);
+            runOnUiThread(() -> finishTitleLookup(item, title, generation, enrichShare));
+        });
+    }
+
+    private void finishTitleLookup(LinkItem item, String fetched, long generation) {
+        finishTitleLookup(item, fetched, generation, false);
+    }
+
+    private void finishTitleLookup(LinkItem item, String fetched, long generation, boolean enrichShare) {
+        if (generation != titleGeneration || isDestroyed()) return;
+        cancelTitleLookup();
+        // Never overwrite an edit, resurrect a discarded item, or send stale metadata.
+        if (!urlInput.getText().toString().trim().equals(item.url) ||
+            !titleInput.getText().toString().equals(item.title)) {
+            status.setText("Title or URL edited. Tap Send when ready.");
+            return;
+        }
+        String title = ArticleTitles.useful(item.title, item.url);
+        if (enrichShare && !fetched.isEmpty()) title = fetched;
+        if (title.isEmpty()) title = fetched.isEmpty() ? ArticleTitles.fallback(item.url) : fetched;
+        LinkItem ready = new LinkItem(item.id, item.url, title, item.createdAt);
+        if (!outbox.enqueue(ready)) {
+            status.setText("Could not save the updated title. The link remains queued.");
+            return;
+        }
+        showItem(ready);
+        startSending(ready);
+    }
+
+    private void cancelTitleLookup() {
+        titleGeneration++;
+        if (titleTimeout != null) status.removeCallbacks(titleTimeout);
+        titleTimeout = null;
+        if (titleTask != null) titleTask.cancel(true);
+        titleTask = null;
     }
 
     private boolean hasBluetoothPermission() {
@@ -212,6 +324,49 @@ public final class MainActivity extends Activity {
     }
 
     private void startSending(LinkItem item) {
+        if (!pairing.configured()) {
+            status.setText("Pair once first: tap Pair a Supernote, then enter its code in Inkhop on the Supernote. Your link is queued.");
+            return;
+        }
+        try {
+            pairingSecret = pairing.load();
+            startBluetoothSending(item);
+        } catch (Exception error) {
+            stopSending("Could not start secure Bluetooth. Check Bluetooth and pairing. The link remains in the outbox.");
+        }
+    }
+
+    private void showPairing() {
+        stopSending("Pairing setup. The link remains queued.");
+        try {
+            if (!pairing.configured()) pairing.save(SecureChannel.randomBytes(16));
+            TextView code = new TextView(this);
+            code.setText("Enter this code once in Inkhop on your Supernote. Keep it private.\n\n" + SecureChannel.formatCode(pairing.load()));
+            code.setTextSize(20);
+            code.setPadding(dp(24), dp(12), dp(24), dp(12));
+            code.setTypeface(android.graphics.Typeface.MONOSPACE);
+            AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Pair your Supernote")
+                .setView(code).setPositiveButton("Done", (d, which) -> {
+                    LinkItem latest = outbox.latest();
+                    if (latest != null) prepareSending(latest);
+                }).setNeutralButton("Replace code", (d, which) -> new AlertDialog.Builder(this)
+                    .setTitle("Replace pairing code?")
+                    .setMessage("Previously paired Supernotes will stop connecting until you enter the new code. Queued links will be kept.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Replace", (confirmation, button) -> {
+                        try { pairing.save(SecureChannel.randomBytes(16)); showPairing(); }
+                        catch (Exception error) { status.setText("Could not replace the pairing code."); }
+                    }).show()).create();
+            if (dialog.getWindow() != null) dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
+        } catch (Exception error) {
+            status.setText("Could not access the device's secure pairing storage. No link was removed.");
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission") // Checked below; caller handles revocation races.
+    private void startBluetoothSending(LinkItem item) {
+        stopBluetoothTransport();
+        activeItem = null;
         if (!hasBluetoothPermission()) {
             pendingPermissionItem = item;
             requestPermissions(new String[]{
@@ -225,14 +380,13 @@ public final class MainActivity extends Activity {
             return;
         }
         if (!adapter.isMultipleAdvertisementSupported() || adapter.getBluetoothLeAdvertiser() == null) {
-            status.setText("This phone cannot advertise the LinkBridge Bluetooth service.");
+            status.setText("This phone cannot advertise the Inkhop Bluetooth service.");
             return;
         }
 
-        stopBluetoothTransport();
         activeItem = item;
         BluetoothManager manager = getSystemService(BluetoothManager.class);
-        gattServer = manager.openGattServer(this, gattCallback);
+        gattServer = manager.openGattServer(this, createGattCallback(transportGeneration));
         if (gattServer == null) {
             activeItem = null;
             status.setText("Could not start Bluetooth. The link remains in the outbox.");
@@ -253,6 +407,12 @@ public final class MainActivity extends Activity {
             ACK_UUID,
             BluetoothGattCharacteristic.PROPERTY_WRITE,
             BluetoothGattCharacteristic.PERMISSION_WRITE));
+        service.addCharacteristic(new BluetoothGattCharacteristic(SecureChannel.CHALLENGE,
+            BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ));
+        service.addCharacteristic(new BluetoothGattCharacteristic(SecureChannel.AUTH,
+            BluetoothGattCharacteristic.PROPERTY_WRITE, BluetoothGattCharacteristic.PERMISSION_WRITE));
+        service.addCharacteristic(new BluetoothGattCharacteristic(SecureChannel.URL_LAST,
+            BluetoothGattCharacteristic.PROPERTY_READ, BluetoothGattCharacteristic.PERMISSION_READ));
         if (!gattServer.addService(service)) {
             stopSending("Could not publish the link. It remains in the outbox.");
             return;
@@ -260,9 +420,14 @@ public final class MainActivity extends Activity {
         status.setText("Preparing Bluetooth…");
     }
 
-    private void startAdvertising() {
+    private void startAdvertising(long generation) {
+        if (generation != transportGeneration) return;
         if (activeItem == null || gattServer == null) return;
         advertiser = adapter.getBluetoothLeAdvertiser();
+        if (advertiser == null) {
+            stopSending("Bluetooth is unavailable. The link remains queued.");
+            return;
+        }
         AdvertiseSettings settings = new AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
@@ -273,130 +438,213 @@ public final class MainActivity extends Activity {
             .addServiceUuid(new ParcelUuid(SERVICE_UUID))
             .setIncludeDeviceName(false)
             .build();
-        advertiser.startAdvertising(settings, data, advertiseCallback);
+        advertiseCallback = createAdvertiseCallback(generation);
+        try {
+            AdvertiseData scanResponse = new AdvertiseData.Builder()
+                .addServiceData(new ParcelUuid(SERVICE_UUID), SecureChannel.pairingId(pairingSecret)).build();
+            advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback);
+        } catch (SecurityException error) {
+            stopSending("Bluetooth permission is unavailable. The link remains queued.");
+        } catch (Exception error) {
+            stopSending("Bluetooth became unavailable. The link remains queued.");
+        }
     }
 
-    private final AdvertiseCallback advertiseCallback = new AdvertiseCallback() {
-        @Override
-        public void onStartSuccess(AdvertiseSettings settings) {
-            advertising = true;
-            runOnUiThread(() -> status.setText("Ready. Open LinkBridge in the destination note."));
-        }
-
-        @Override
-        public void onStartFailure(int errorCode) {
-            runOnUiThread(() -> stopSending(
-                "Bluetooth sender failed to start (code " + errorCode + "). The link remains queued."));
-        }
-    };
-
-    private final BluetoothGattServerCallback gattCallback = new BluetoothGattServerCallback() {
-        @Override
-        public void onServiceAdded(int statusCode, BluetoothGattService service) {
-            if (statusCode == BluetoothGatt.GATT_SUCCESS && SERVICE_UUID.equals(service.getUuid())) {
-                runOnUiThread(() -> startAdvertising());
-            } else {
-                runOnUiThread(() -> stopSending("Could not publish the Bluetooth service. The link remains queued."));
+    private AdvertiseCallback createAdvertiseCallback(long generation) {
+        return new AdvertiseCallback() {
+            @Override
+            public void onStartSuccess(AdvertiseSettings settings) {
+                runOnUiThread(() -> {
+                    if (generation != transportGeneration) return;
+                    status.setText("Ready. Open Inkhop in the destination note.");
+                });
             }
-        }
 
-        @Override
-        public void onConnectionStateChange(BluetoothDevice device, int statusCode, int newState) {
-            if (newState == BluetoothProfile.STATE_CONNECTED) {
-                runOnUiThread(() -> status.setText("Supernote connected…"));
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED && activeItem != null) {
-                runOnUiThread(() -> status.setText("Connection ended before save confirmation. Ready to retry."));
+            @Override
+            public void onStartFailure(int errorCode) {
+                runOnUiThread(() -> {
+                    if (generation != transportGeneration) return;
+                    stopSending("Bluetooth sender failed to start (code " + errorCode + "). The link remains queued.");
+                });
             }
-        }
+        };
+    }
 
-        @Override
-        public void onCharacteristicReadRequest(
-            BluetoothDevice device,
-            int requestId,
-            int offset,
-            BluetoothGattCharacteristic characteristic) {
-            LinkItem item = activeItem;
-            if (item == null || gattServer == null) return;
-            byte[] value;
-            try {
-                if (URL_UUID.equals(characteristic.getUuid())) {
-                    value = item.url.getBytes(StandardCharsets.UTF_8);
-                } else if (METADATA_UUID.equals(characteristic.getUuid())) {
-                    value = item.metadataJson().getBytes(StandardCharsets.UTF_8);
-                } else {
-                    gattServer.sendResponse(
-                        device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null);
-                    return;
-                }
-            } catch (Exception error) {
-                gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null);
-                return;
-            }
-            if (offset < 0 || offset > value.length) {
-                gattServer.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null);
-                return;
-            }
-            gattServer.sendResponse(
-                device,
-                requestId,
-                BluetoothGatt.GATT_SUCCESS,
-                offset,
-                Arrays.copyOfRange(value, offset, value.length));
-            runOnUiThread(() -> status.setText("Link received. Waiting for the note to save…"));
-        }
-
-        @Override
-        public void onCharacteristicWriteRequest(
-            BluetoothDevice device,
-            int requestId,
-            BluetoothGattCharacteristic characteristic,
-            boolean preparedWrite,
-            boolean responseNeeded,
-            int offset,
-            byte[] value) {
-            int result = BluetoothGatt.GATT_FAILURE;
-            String acknowledgedId = null;
-            LinkItem item = activeItem;
-            if (item != null && ACK_UUID.equals(characteristic.getUuid()) && !preparedWrite && offset == 0) {
-                try {
-                    JSONObject ack = new JSONObject(new String(value, StandardCharsets.UTF_8));
-                    boolean valid = ack.optInt("v", 0) == LinkItem.PROTOCOL_VERSION &&
-                        "saved".equals(ack.optString("status")) &&
-                        item.id.equals(ack.optString("id"));
-                    if (valid && outbox.remove(item.id)) {
-                        result = BluetoothGatt.GATT_SUCCESS;
-                        acknowledgedId = item.id;
+    private BluetoothGattServerCallback createGattCallback(long generation) {
+        return new BluetoothGattServerCallback() {
+            @Override
+            public void onServiceAdded(int statusCode, BluetoothGattService service) {
+                runOnUiThread(() -> {
+                    if (generation != transportGeneration) return;
+                    if (statusCode == BluetoothGatt.GATT_SUCCESS && SERVICE_UUID.equals(service.getUuid())) {
+                        startAdvertising(generation);
+                    } else {
+                        stopSending("Could not publish the Bluetooth service. The link remains queued.");
                     }
-                } catch (Exception ignored) {
-                }
-            } else if (!ACK_UUID.equals(characteristic.getUuid())) {
-                result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED;
+                });
             }
 
-            if (responseNeeded && gattServer != null) {
-                gattServer.sendResponse(device, requestId, result, offset, null);
+            @Override
+            public void onConnectionStateChange(BluetoothDevice device, int statusCode, int newState) {
+                runOnUiThread(() -> {
+                    if (generation != transportGeneration) return;
+                    if (newState == BluetoothProfile.STATE_CONNECTED) {
+                        status.setText("Authenticating Supernote…");
+                    } else if (newState == BluetoothProfile.STATE_DISCONNECTED && activeItem != null) {
+                        peers.remove(device.getAddress());
+                        status.setText("Connection ended before save confirmation. Ready to retry.");
+                    }
+                });
             }
-            if (result == BluetoothGatt.GATT_SUCCESS && acknowledgedId != null) {
-                runOnUiThread(() -> status.postDelayed(() -> finishAcknowledgedItem(), 250));
+
+            @Override
+            public void onCharacteristicReadRequest(
+                BluetoothDevice device,
+                int requestId,
+                int offset,
+                BluetoothGattCharacteristic characteristic) {
+                runOnUiThread(() -> {
+                    if (generation != transportGeneration) return;
+                    LinkItem item = activeItem;
+                    if (gattServer == null) return;
+                    if (item == null) {
+                        // Always answer, so the Supernote fails fast instead of waiting for its timeout.
+                        sendGattResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null);
+                        return;
+                    }
+                    byte[] value;
+                    try {
+                        String address = device.getAddress();
+                        PeerSession peer = peers.get(address);
+                        if (SecureChannel.CHALLENGE.equals(characteristic.getUuid())) {
+                            if (peer == null) {
+                                if (peers.size() >= 4) throw new IllegalStateException("Too many connections");
+                                peer = new PeerSession();
+                                peers.put(address, peer);
+                                PeerSession created = peer;
+                                status.postDelayed(() -> {
+                                    if (generation == transportGeneration && peers.get(address) == created) {
+                                        peers.remove(address);
+                                        try { if (gattServer != null) gattServer.cancelConnection(device); }
+                                        catch (SecurityException ignored) { }
+                                    }
+                                }, 60000);
+                            }
+                            value = peer.handshake.challengeBytes();
+                        } else if (peer != null && peer.channel != null && peer.records.containsKey(characteristic.getUuid())) {
+                            value = peer.records.get(characteristic.getUuid());
+                        } else {
+                            sendGattResponse(
+                                device, requestId, BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED, offset, null);
+                            return;
+                        }
+                    } catch (Exception error) {
+                        sendGattResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null);
+                        return;
+                    }
+                    if (offset < 0 || offset > value.length) {
+                        sendGattResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null);
+                        return;
+                    }
+                    sendGattResponse(
+                        device,
+                        requestId,
+                        BluetoothGatt.GATT_SUCCESS,
+                        offset,
+                        Arrays.copyOfRange(value, offset, value.length));
+                    status.setText(SecureChannel.CHALLENGE.equals(characteristic.getUuid())
+                        ? "Checking the paired Supernote…" : "Sending securely. Waiting for the note to save…");
+                });
             }
-        }
-    };
+
+            @Override
+            public void onCharacteristicWriteRequest(
+                BluetoothDevice device,
+                int requestId,
+                BluetoothGattCharacteristic characteristic,
+                boolean preparedWrite,
+                boolean responseNeeded,
+                int offset,
+                byte[] value) {
+                runOnUiThread(() -> {
+                    if (generation != transportGeneration) return;
+                    int result = BluetoothGatt.GATT_FAILURE;
+                    String acknowledgedId = null;
+                    LinkItem item = activeItem;
+                    PeerSession peer = null;
+                    try { peer = peers.get(device.getAddress()); } catch (SecurityException ignored) { }
+                    if (item != null && peer != null && SecureChannel.AUTH.equals(characteristic.getUuid()) && !preparedWrite && offset == 0) {
+                        try {
+                            peer.channel = peer.handshake.accept(pairingSecret, value);
+                            peer.records.put(METADATA_UUID, peer.channel.seal("phone/metadata", item.metadataJson(Math.max(0, outbox.count() - 1)).getBytes(StandardCharsets.UTF_8)));
+                            byte[] url = item.url.getBytes(StandardCharsets.UTF_8);
+                            int split = Math.min(250, url.length);
+                            peer.records.put(URL_UUID, peer.channel.seal("phone/url-0", Arrays.copyOfRange(url, 0, split)));
+                            peer.records.put(SecureChannel.URL_LAST, peer.channel.seal("phone/url-1", Arrays.copyOfRange(url, split, url.length)));
+                            result = BluetoothGatt.GATT_SUCCESS;
+                        } catch (Exception error) {
+                            peer.channel = null;
+                            peer.records.clear();
+                        }
+                    } else if (item != null && peer != null && peer.channel != null && ACK_UUID.equals(characteristic.getUuid()) && !preparedWrite && offset == 0) {
+                        try {
+                            JSONObject ack = new JSONObject(new String(peer.channel.open("supernote/ack", value), StandardCharsets.UTF_8));
+                            boolean valid = ack.optInt("v", 0) == LinkItem.PROTOCOL_VERSION &&
+                                "saved".equals(ack.optString("status")) &&
+                                item.id.equals(ack.optString("id"));
+                            if (valid && outbox.remove(item.id)) {
+                                result = BluetoothGatt.GATT_SUCCESS;
+                                acknowledgedId = item.id;
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    } else if (!ACK_UUID.equals(characteristic.getUuid())) {
+                        result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED;
+                    }
+
+                    if (responseNeeded && gattServer != null) {
+                        sendGattResponse(device, requestId, result, offset, null);
+                    }
+                    if (result == BluetoothGatt.GATT_SUCCESS && acknowledgedId != null) {
+                        // Stop advertising at once so the Supernote cannot reconnect to
+                        // this finished item while it looks for the next one.
+                        stopAdvertising();
+                        status.postDelayed(() -> {
+                            if (generation == transportGeneration) finishAcknowledgedItem();
+                        }, 250);
+                    }
+                });
+            }
+        };
+    }
 
     private void finishAcknowledgedItem() {
         stopBluetoothTransport();
         activeItem = null;
-        int remaining = outbox.count();
+        LinkItem next = outbox.latest();
         updateOutboxStatus();
-        if (remaining == 0) {
+        if (next == null) {
             status.setText("Saved to the Supernote.");
-            status.postDelayed(this::finishAndRemoveTask, 900);
+            long generation = transportGeneration;
+            status.postDelayed(() -> {
+                if (generation == transportGeneration && outbox.count() == 0) finishAndRemoveTask();
+            }, 900);
         } else {
-            status.setText("Saved to the Supernote. Another link is still waiting.");
-            showLatestItem();
+            // Keep going: the Supernote receives every waiting link while Inkhop is open there.
+            prepareSending(next);
+        }
+    }
+
+    private void sendGattResponse(BluetoothDevice device, int requestId, int result, int offset, byte[] value) {
+        try {
+            if (gattServer != null) gattServer.sendResponse(device, requestId, result, offset, value);
+        } catch (SecurityException | IllegalStateException error) {
+            stopSending("Bluetooth became unavailable. Reopen Inkhop to retry.");
         }
     }
 
     private void discardLatest() {
+        stopSending(null);
         LinkItem latest = outbox.latest();
         if (latest == null) {
             status.setText("The outbox is already empty.");
@@ -433,24 +681,35 @@ public final class MainActivity extends Activity {
     }
 
     private void stopSending(String message) {
+        cancelTitleLookup();
+        pendingPermissionItem = null;
         stopBluetoothTransport();
         activeItem = null;
         if (message != null && status != null) status.setText(message);
         updateOutboxStatus();
     }
 
-    private void stopBluetoothTransport() {
-        if (advertiser != null && advertising) {
+    private void stopAdvertising() {
+        // Cancel a pending start too, not just one whose success callback arrived.
+        if (advertiser != null && advertiseCallback != null) {
             try {
                 advertiser.stopAdvertising(advertiseCallback);
+            } catch (SecurityException ignored) {
             } catch (Exception ignored) {
             }
         }
-        advertising = false;
         advertiser = null;
+        advertiseCallback = null;
+    }
+
+    private void stopBluetoothTransport() {
+        transportGeneration++;
+        peers.clear();
+        stopAdvertising();
         if (gattServer != null) {
             try {
                 gattServer.close();
+            } catch (SecurityException ignored) {
             } catch (Exception ignored) {
             }
             gattServer = null;
@@ -472,6 +731,8 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelTitleLookup();
+        titleExecutor.shutdownNow();
         stopBluetoothTransport();
         super.onDestroy();
     }

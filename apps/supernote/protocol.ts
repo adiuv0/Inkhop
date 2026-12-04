@@ -1,4 +1,4 @@
-export const LINKBRIDGE_PROTOCOL_VERSION = 1;
+export const LINKBRIDGE_PROTOCOL_VERSION = 2;
 
 export type LinkBridgeItem = {
   version: number;
@@ -23,7 +23,7 @@ function isHttpUrl(value: string): boolean {
 export function normalizeLinkBridgeItem(value: unknown): LinkBridgeItem {
   const item = (value ?? {}) as WireItem;
   if (item.version !== LINKBRIDGE_PROTOCOL_VERSION) {
-    throw new Error('The phone is using an unsupported LinkBridge version.');
+    throw new Error('The phone is using an unsupported Inkhop version.');
   }
   if (typeof item.id !== 'string' || item.id.trim().length === 0) {
     throw new Error('The phone sent a link without an item ID.');
@@ -35,7 +35,10 @@ export function normalizeLinkBridgeItem(value: unknown): LinkBridgeItem {
     version: LINKBRIDGE_PROTOCOL_VERSION,
     id: item.id.trim(),
     url: item.url.trim(),
-    title: typeof item.title === 'string' ? item.title.replace(/\s+/g, ' ').trim() : '',
+    title:
+      typeof item.title === 'string'
+        ? item.title.replace(/\s+/g, ' ').trim()
+        : '',
     createdAt:
       typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
         ? item.createdAt
@@ -60,5 +63,8 @@ export function makeLinkLabel(
   if (characters.length <= maxCodePoints) {
     return label;
   }
-  return `${characters.slice(0, Math.max(1, maxCodePoints - 1)).join('').trim()}…`;
+  return `${characters
+    .slice(0, Math.max(1, maxCodePoints - 1))
+    .join('')
+    .trim()}…`;
 }

@@ -7,7 +7,6 @@ import org.json.JSONArray;
 import org.json.JSONException;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 
 final class LinkOutbox {
@@ -34,14 +33,23 @@ final class LinkOutbox {
         return all().size();
     }
 
+    synchronized boolean full() {
+        return count() >= MAX_ITEMS;
+    }
+
     synchronized boolean enqueue(LinkItem item) {
         List<LinkItem> items = all();
         items.removeIf(existing -> existing.id.equals(item.id));
+        if (items.size() >= MAX_ITEMS) return false;
         items.add(item);
-        if (items.size() > MAX_ITEMS) {
-            items = new ArrayList<>(items.subList(items.size() - MAX_ITEMS, items.size()));
-        }
         return save(items);
+    }
+
+    synchronized LinkItem find(String id) {
+        for (LinkItem item : all()) {
+            if (item.id.equals(id)) return item;
+        }
+        return null;
     }
 
     synchronized boolean remove(String id) {
@@ -66,8 +74,8 @@ final class LinkOutbox {
     }
 
     static List<LinkItem> deserialize(String encoded) {
-        if (encoded == null || encoded.trim().isEmpty()) return Collections.emptyList();
         List<LinkItem> items = new ArrayList<>();
+        if (encoded == null || encoded.trim().isEmpty()) return items;
         try {
             JSONArray json = new JSONArray(encoded);
             for (int index = 0; index < json.length(); index++) {

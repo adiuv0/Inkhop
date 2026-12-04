@@ -1,6 +1,6 @@
 {
-  "name": "LinkBridgeSupernote",
-  "version": "0.5.0",
+  "name": "InkhopSupernote",
+  "version": "0.7.1",
   "description": "Offline phone-to-Supernote URL transfer over Bluetooth",
   "private": true,
   "scripts": {
@@ -38,7 +38,8 @@
     "typescript": "5.0.4"
   },
   "overrides": {
-    "fast-xml-parser": "5.10.1"
+    "fast-xml-parser": "5.12.1",
+    "qs": "6.16.2"
   },
   "engines": {
     "node": ">=18"

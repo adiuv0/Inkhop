@@ -67,7 +67,7 @@ try {
     }
 
     $projectRoot = $PSScriptRoot
-    $gradle = Join-Path $projectRoot '..\supernote\android\gradlew.bat'
+    $gradle = Join-Path $projectRoot 'gradlew.bat'
     if (-not (Test-Path -LiteralPath $gradle -PathType Leaf)) {
         throw 'The bundled Gradle wrapper was not found.'
     }
@@ -102,7 +102,7 @@ try {
         $OutputDirectory = Join-Path $projectRoot "..\..\releases\$versionName"
     }
     New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-    $destination = Join-Path $OutputDirectory "LinkBridgePhone-$versionName.apk"
+    $destination = Join-Path $OutputDirectory "InkhopPhone-$versionName.apk"
     Copy-Item -LiteralPath $artifactPath -Destination $destination -Force
 
     $androidSdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
@@ -120,7 +120,7 @@ try {
 
     $hash = Get-FileHash -LiteralPath $destination -Algorithm SHA256
     Write-Host ''
-    Write-Host 'Signed LinkBridge release created.' -ForegroundColor Green
+    Write-Host 'Signed Inkhop release created.' -ForegroundColor Green
     Write-Host $destination
     Write-Host "SHA-256: $($hash.Hash)"
 }

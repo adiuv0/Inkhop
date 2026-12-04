@@ -1,0 +1,499 @@
+import type {DeliverySnapshot} from './delivery';
+import {
+  findOpenPlacementNearby,
+  getPagePlacementArea,
+  LINK_FONT_SIZE,
+  makeRect,
+  type LinkSize,
+  type PageRect,
+  type PageSize,
+} from './placement';
+import {makeLinkLabel, type LinkBridgeItem} from './protocol';
+
+export type PageElement = {
+  uuid?: string;
+  type?: number;
+  pageNum?: number;
+  numInPage?: number;
+  maxX?: number;
+  thickness?: number;
+  link?: {
+    category?: number;
+    X?: number;
+    Y?: number;
+    width?: number;
+    height?: number;
+    destPath?: string;
+    linkType?: number;
+  } | null;
+  title?: {X?: number; Y?: number; width?: number; height?: number} | null;
+  textBox?: {
+    textRect?: {left?: number; top?: number; right?: number; bottom?: number};
+  } | null;
+  picture?: {
+    rect?: {left?: number; top?: number; right?: number; bottom?: number};
+  } | null;
+  geometry?: {
+    points?: Array<{x?: number; y?: number}>;
+    ellipseCenterPoint?: {x?: number; y?: number} | null;
+    ellipseMajorAxisRadius?: number;
+    ellipseMinorAxisRadius?: number;
+  } | null;
+  fiveStar?: {points?: Array<{x?: number; y?: number}>} | null;
+  stroke?: {
+    points?: {
+      size(): Promise<number>;
+      getRange(
+        startIndex: number,
+        count: number,
+      ): Promise<Array<{x?: number; y?: number}>>;
+      clearCache?(): void;
+    };
+  } | null;
+};
+
+export type TextLinkRequest = {
+  destPath: string;
+  destPage: number;
+  style: number;
+  linkType: number;
+  rect: PageRect;
+  fontSize: number;
+  fullText: string;
+  showText: string;
+  isItalic: number;
+};
+
+/** Everything the page session needs from the device, so it can be tested. */
+export type PageApi = {
+  currentDestination(): Promise<{filePath: string; page: number}>;
+  /** Must reject unless the device confirms that the note was saved. */
+  saveNote(): Promise<void>;
+  /** Every element on the saved page. Slow on pages with many strokes. */
+  readElements(filePath: string, page: number): Promise<PageElement[]>;
+  readPageSize(filePath: string, page: number): Promise<PageSize>;
+  /** Element numbers on the saved page, or null when they are unavailable. */
+  readElementNums(filePath: string, page: number): Promise<number[] | null>;
+  /** One element of the saved page by number, or null. */
+  readElement(
+    filePath: string,
+    page: number,
+    num: number,
+  ): Promise<PageElement | null>;
+  measureLabel(
+    text: string,
+    fontSize: number,
+    maxWidth: number,
+  ): Promise<{label: string; width: number; height: number}>;
+  /** Must reject unless the device accepted the link. */
+  insertTextLink(link: TextLinkRequest): Promise<void>;
+  /** Lasso-selects whatever lies in the rectangle. */
+  select(rect: PageRect): Promise<void>;
+  /** Bounds that are known without reading stroke points, else null. */
+  staticBounds(element: PageElement, pageSize: PageSize): PageRect | null;
+  /** Lowest edge that is known without reading stroke points, else null. */
+  quickBottom(element: PageElement, pageSize: PageSize): number | null;
+  /** Exact bounds. Slow for handwriting. */
+  exactBounds(element: PageElement, pageSize: PageSize): Promise<PageRect>;
+};
+
+export type Timings = Record<string, number | string>;
+
+type PageState = {
+  filePath: string;
+  page: number;
+  pageSize: PageSize;
+  elements: PageElement[];
+  /** Element numbers as the note file reports them, or null if unusable. */
+  nums: number[] | null;
+};
+
+const WRONG_PAGE =
+  'Reopen the original note and page before retrying this delivery.';
+
+function isWebLinkTo(element: PageElement, url: string): boolean {
+  return element.link?.linkType === 4 && element.link?.destPath === url;
+}
+
+function matchingLinkIds(elements: PageElement[], url: string): string[] {
+  const linkIds = elements
+    .filter(element => isWebLinkTo(element, url))
+    .map(element => {
+      if (!element.uuid) {
+        throw new Error(
+          'This firmware does not expose stable link identifiers. Nothing can be safely confirmed.',
+        );
+      }
+      return element.uuid;
+    });
+  if (new Set(linkIds).size !== linkIds.length) {
+    throw new Error('The page returned ambiguous link identifiers.');
+  }
+  return linkIds;
+}
+
+function uniqueIntegers(values: unknown): number[] | null {
+  if (
+    !Array.isArray(values) ||
+    !values.every(value => Number.isInteger(value)) ||
+    new Set(values).size !== values.length
+  ) {
+    return null;
+  }
+  return values as number[];
+}
+
+/**
+ * What one opening of the plugin knows about the destination page.
+ *
+ * Reading every element takes seconds on a page with hundreds of strokes, so
+ * it is done once and kept current as links are added. Every insertion is
+ * still saved and read back from the note file before it is confirmed, and
+ * anything unexpected falls back to reading the whole page again.
+ */
+export function createPageSession(api: PageApi) {
+  let state: PageState | null = null;
+  let pending: {itemId: string; rect: PageRect; linkSize: LinkSize} | null =
+    null;
+  let lastInserted: {rect: PageRect; pageSize: PageSize} | null = null;
+  let timings: Timings = {};
+  const exactBounds = new WeakMap<PageElement, PageRect>();
+
+  async function timed<T>(name: string, work: () => Promise<T>): Promise<T> {
+    const started = Date.now();
+    try {
+      return await work();
+    } finally {
+      const previous = timings[name];
+      timings[name] =
+        (typeof previous === 'number' ? previous : 0) + Date.now() - started;
+    }
+  }
+
+  async function assertDestination(expected: {
+    filePath: string;
+    page: number;
+  }): Promise<void> {
+    const current = await api.currentDestination();
+    if (
+      current.filePath !== expected.filePath ||
+      current.page !== expected.page
+    ) {
+      throw new Error(WRONG_PAGE);
+    }
+  }
+
+  async function readElementNums(
+    filePath: string,
+    page: number,
+  ): Promise<number[] | null> {
+    try {
+      return uniqueIntegers(await api.readElementNums(filePath, page));
+    } catch {
+      return null;
+    }
+  }
+
+  async function readWholePage(
+    filePath: string,
+    page: number,
+  ): Promise<PageState> {
+    const elements = await timed('readPageMs', () =>
+      api.readElements(filePath, page),
+    );
+    const pageSize = await api.readPageSize(filePath, page);
+    timings.elements = elements.length;
+    return {
+      filePath,
+      page,
+      pageSize,
+      elements,
+      nums: uniqueIntegers(elements.map(element => element.numInPage)),
+    };
+  }
+
+  /**
+   * Reads back only the element that the insertion added. Returns null
+   * whenever that element cannot be singled out exactly.
+   */
+  async function readInsertedLink(
+    current: PageState,
+    url: string,
+  ): Promise<{element: PageElement; nums: number[]} | null> {
+    if (!current.nums) {
+      return null;
+    }
+    const nums = await readElementNums(current.filePath, current.page);
+    if (!nums || nums.length !== current.nums.length + 1) {
+      return null;
+    }
+    const before = new Set(current.nums);
+    const added = nums.filter(num => !before.has(num));
+    if (added.length !== 1) {
+      return null;
+    }
+    let element: PageElement | null;
+    try {
+      element = await api.readElement(
+        current.filePath,
+        current.page,
+        added[0],
+      );
+    } catch {
+      return null;
+    }
+    if (!element || !isWebLinkTo(element, url) || !element.uuid) {
+      return null;
+    }
+    if (matchingLinkIds(current.elements, url).includes(element.uuid)) {
+      return null;
+    }
+    return {element, nums};
+  }
+
+  function newestLinkBounds(current: PageState, url: string): PageRect | null {
+    const newest = current.elements
+      .filter(
+        element =>
+          isWebLinkTo(element, url) && (element.link?.category ?? 0) === 0,
+      )
+      .sort((a, b) => (b.numInPage ?? -1) - (a.numInPage ?? -1))[0];
+    return newest ? api.staticBounds(newest, current.pageSize) : null;
+  }
+
+  /** Flushes the editor, verifies the destination, then reads stable link IDs. */
+  async function inspect(
+    item: LinkBridgeItem,
+    expected?: DeliverySnapshot,
+  ): Promise<DeliverySnapshot> {
+    const {filePath, page} = await api.currentDestination();
+    const target = expected ?? {filePath, page, linkIds: []};
+    if (filePath !== target.filePath || page !== target.page) {
+      throw new Error(WRONG_PAGE);
+    }
+    const made = pending && pending.itemId === item.id ? pending : null;
+    pending = null;
+    const current =
+      state && state.filePath === filePath && state.page === page
+        ? state
+        : null;
+    let saved = false;
+
+    if (made && current) {
+      // The insertion counts only once the note is saved and the new link has
+      // been read back from the file.
+      await timed('saveMs', api.saveNote);
+      saved = true;
+      await assertDestination(target);
+      const inserted = await timed('confirmMs', () =>
+        readInsertedLink(current, item.url),
+      );
+      if (inserted) {
+        const planned = made.rect;
+        const element = api.staticBounds(inserted.element, current.pageSize)
+          ? inserted.element
+          : {
+              ...inserted.element,
+              link: {
+                ...(inserted.element.link ?? {}),
+                X: planned.left,
+                Y: planned.top,
+                width: made.linkSize.width,
+                height: made.linkSize.height,
+              },
+            };
+        current.elements.push(element);
+        current.nums = inserted.nums;
+        lastInserted = {
+          rect: api.staticBounds(element, current.pageSize) ?? planned,
+          pageSize: current.pageSize,
+        };
+        timings.confirm = 'element';
+        return {
+          filePath,
+          page,
+          linkIds: matchingLinkIds(current.elements, item.url),
+        };
+      }
+      timings.confirm = 'page';
+    } else if (!made && !expected && current?.nums) {
+      // Another link in the same opening: this page was saved and read moments
+      // ago, so it is enough to check that nothing was added or removed.
+      const known = current.nums;
+      const nums = await timed('checkMs', () =>
+        readElementNums(filePath, page),
+      );
+      if (
+        nums &&
+        nums.length === known.length &&
+        nums.every(num => known.includes(num))
+      ) {
+        timings.baseline = 'kept';
+        return {
+          filePath,
+          page,
+          linkIds: matchingLinkIds(current.elements, item.url),
+        };
+      }
+    }
+
+    // First look at this page, an interrupted delivery, or a result that could
+    // not be confirmed cheaply: flush any surviving unsaved insertion and read
+    // the durable page in full.
+    if (!saved) {
+      await timed('saveMs', api.saveNote);
+      await assertDestination(target);
+    }
+    if (!made) {
+      timings.baseline = 'page';
+    }
+    state = await readWholePage(filePath, page);
+    if (made) {
+      lastInserted = {
+        rect: newestLinkBounds(state, item.url) ?? made.rect,
+        pageSize: state.pageSize,
+      };
+    }
+    return {
+      filePath,
+      page,
+      linkIds: matchingLinkIds(state.elements, item.url),
+    };
+  }
+
+  async function exactElementBounds(
+    element: PageElement,
+    pageSize: PageSize,
+  ): Promise<PageRect> {
+    const known = exactBounds.get(element);
+    if (known) {
+      return known;
+    }
+    const bounds = await api.exactBounds(element, pageSize);
+    exactBounds.set(element, bounds);
+    return bounds;
+  }
+
+  /**
+   * Places and inserts the link. It is not confirmed here: the next inspect()
+   * saves the note and reads the link back.
+   */
+  async function insert(
+    item: LinkBridgeItem,
+    expected: DeliverySnapshot,
+    assertActive: () => void,
+  ): Promise<void> {
+    await assertDestination(expected);
+    if (
+      !state ||
+      state.filePath !== expected.filePath ||
+      state.page !== expected.page
+    ) {
+      state = await readWholePage(expected.filePath, expected.page);
+    }
+    const {pageSize, elements} = state;
+    const {url} = item;
+    const fullLabel = makeLinkLabel(item.title, url, 160);
+    const placementArea = getPagePlacementArea(pageSize);
+    const measured = await api.measureLabel(
+      fullLabel,
+      LINK_FONT_SIZE,
+      placementArea.right - placementArea.left,
+    );
+    const linkSize = {
+      width: Math.min(
+        placementArea.right - placementArea.left,
+        Math.max(pageSize.width * 0.22, measured.width),
+      ),
+      height: measured.height,
+    };
+    const quickBottoms = elements.map(element =>
+      api.quickBottom(element, pageSize),
+    );
+    const allElementsMeasured = quickBottoms.every(
+      (bottom): bottom is number => bottom !== null,
+    );
+    const occupiedBottom = quickBottoms.reduce<number>(
+      (lowest, bottom) => (bottom !== null && bottom > lowest ? bottom : lowest),
+      0,
+    );
+    const preferredTop = Math.max(placementArea.top, occupiedBottom + 18);
+
+    let linkRect: PageRect | null = null;
+    if (
+      allElementsMeasured &&
+      preferredTop + linkSize.height <= placementArea.bottom
+    ) {
+      timings.placement = 'below';
+      linkRect = makeRect(placementArea.left, preferredTop, linkSize);
+    } else {
+      // The page is written to the bottom. Look for the nearest gap, reading
+      // exact stroke bounds only where a candidate row needs them.
+      timings.placement = 'gap';
+      linkRect = await timed('placementMs', () =>
+        findOpenPlacementNearby(
+          pageSize,
+          linkSize,
+          elements.map((element, index) => ({
+            quickBottom: quickBottoms[index],
+            bounds: () => exactElementBounds(element, pageSize),
+          })),
+          preferredTop,
+        ),
+      );
+    }
+
+    if (!linkRect) {
+      throw new Error('No clear spot on this page is large enough for the link.');
+    }
+
+    await assertDestination(expected);
+    assertActive();
+    const placed = linkRect;
+    await timed('insertMs', () =>
+      api.insertTextLink({
+        destPath: url,
+        destPage: 0,
+        style: 1,
+        linkType: 4,
+        rect: placed,
+        fontSize: LINK_FONT_SIZE,
+        fullText: fullLabel,
+        showText: measured.label,
+        isItalic: 0,
+      }),
+    );
+    pending = {itemId: item.id, rect: placed, linkSize};
+  }
+
+  /** Selects the most recently confirmed link so it can be moved straight away. */
+  async function selectLastInserted(): Promise<void> {
+    const inserted = lastInserted;
+    lastInserted = null;
+    if (!inserted) {
+      return;
+    }
+    try {
+      const {rect, pageSize} = inserted;
+      await api.select({
+        left: Math.max(0, rect.left - 8),
+        top: Math.max(0, rect.top - 8),
+        right: Math.min(pageSize.width, rect.right + 8),
+        bottom: Math.min(pageSize.height, rect.bottom + 8),
+      });
+    } catch (error) {
+      // The URL is already safely stored. A selection failure must not look
+      // like a failed delivery.
+      console.warn('Inkhop could not select the inserted link', error);
+    }
+  }
+
+  /** Durations and choices for the link just handled. Never URLs or titles. */
+  function takeTimings(): Timings {
+    const taken = timings;
+    timings = {};
+    return taken;
+  }
+
+  return {inspect, insert, selectLastInserted, takeTimings};
+}

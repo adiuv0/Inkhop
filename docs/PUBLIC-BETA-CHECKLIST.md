@@ -1,8 +1,29 @@
 # Public beta release checklist
 
+The checked items below record the **historical 0.5.0 release**, not approval to
+publish the current working tree. The current candidate (the 0.6.0 work, receiving
+every waiting link, and the Inkhop rename, versioned 0.7.0) additionally requires:
+
+- [x] Author/title lookup, delivery journal, session isolation, outbox capacity,
+  settings-preserving restore, and fail-closed packaging implemented and tested.
+- [x] Pairing/encrypted protocol implemented; automated forged-read/ACK, wrong-key,
+  tamper/replay, and stale-callback tests pass.
+- [x] Pinned compatibility rebuild includes licenses, source, and provenance.
+- [ ] Install both candidate apps and verify one-time Keystore-backed pairing. The
+  Supernote plugin upgrades in place; the phone app is a fresh install under the
+  Inkhop application ID and needs a new pairing code.
+- [ ] Queue three links and verify one opening of the Supernote plugin saves all of them.
+- [ ] Share the supplied Substack article on cellular, receive with Supernote
+  Wi-Fi off, inspect the author/title, reposition, sync, and click it in Obsidian.
+- [ ] Test Unicode/long labels, dense-page placement, and stable saved link UUIDs.
+- [ ] Interrupt receive/save/ACK, restart, and verify journal recovery without duplicates.
+- [ ] Use a separate untrusted BLE peer and verify no URL disclosure/insertion/ACK.
+- [ ] Complete independent secure-protocol review before claiming stable security.
+- [ ] Run hosted CI, verify final checksums, and explicitly authorize publication.
+
 ## Required before posting
 
-- [x] Select `adiuv0/LinkBridge` as the repository target and the MIT License.
+- [x] Select `adiuv0/Inkhop` as the repository target and the MIT License.
 - [x] Generate one long-lived Android release-signing keystore outside the repository.
 - [x] Store its plaintext recovery credentials in a separate password manager or encrypted backup.
 - [x] Build the phone APK with `apps/phone/Build-SignedRelease.ps1`; never distribute the debug APK.
@@ -27,7 +48,7 @@
 
 ## Required before a stable 1.0
 
-- [ ] Authenticated pairing and encrypted Bluetooth sessions.
+- [ ] Physically validate and independently review the 0.6.0 authenticated/encrypted sessions.
 - [ ] Chunked transport for URLs longer than the BLE attribute limit.
 - [ ] Physical verification on additional Supernote and Android models.
 - [ ] A documented support and upgrade policy.

@@ -1,0 +1,53 @@
+name: Inkhop checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android-and-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/supernote/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      # The runner image ships the Android SDK with its licenses accepted.
+      - run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.1.12297006'
+      - run: npm ci
+        working-directory: apps/supernote
+      - run: npm test -- --runInBand && npx tsc --noEmit && npm run lint
+        working-directory: apps/supernote
+      - run: chmod +x apps/supernote/android/gradlew
+      - run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
+        working-directory: apps/phone
+      - run: ./gradlew --no-daemon :app:testDebugUnitTest
+        working-directory: apps/supernote/android
+      - shell: pwsh
+        run: |
+          ./tools/Test-Packaging.ps1
+          ./tools/Test-ObsidianRestore.ps1
+          ./apps/supernote/buildPlugin.ps1
+      - run: sh tools/test-obsidian-restore.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-reports-and-unpublished-supernote-candidate
+          path: |
+            apps/phone/app/build/reports/
+            apps/supernote/android/app/build/reports/tests/
+            apps/supernote/build/outputs/*.snplg
+  # The legacy Obsidian compatibility bundle (tools/Build-ObsidianCompatibility.ps1)
+  # is not built here: its pinned upstream lockfiles were generated on Windows and
+  # `npm ci` rejects them on the Linux runner. The companion plugin, which replaces
+  # that bundle, is checked by obsidian-companion.yml.

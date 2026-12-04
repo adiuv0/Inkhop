@@ -14,7 +14,7 @@ async function initializePlugin() {
   await PluginManager.init();
   await PluginManager.registerButton(1, ['NOTE'], {
   id: 701,
-  name: 'LinkBridge',
+  name: 'Inkhop',
   icon: Image.resolveAssetSource(
     require('./assets/icon.png'),
   ).uri,
@@ -24,5 +24,5 @@ async function initializePlugin() {
 }
 
 initializePlugin().catch(error => {
-  console.error('LinkBridge initialization failed', error);
+  console.error('Inkhop initialization failed', error);
 });
