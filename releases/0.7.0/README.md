@@ -179,5 +179,8 @@ phone. `docs/SECURE-PROTOCOL.md` describes the channel.
 
 Verification: 71 phone tests (one network-dependent test skipped), 50 Jest tests and
 11 native tests pass, including the stream exchange, a wrong pairing code, a channel
-that will not open and a channel that keeps failing. Whether the Nomad's Bluetooth
-controller opens the channel reliably, and how fast, is not yet measured on a device.
+that will not open and a channel that keeps failing.
+
+Timed on the Pixel and Nomad on 2026-12-05 (`docs/PERFORMANCE-NOTES.md`): the channel
+opened every time. A single link took 2.1 s on a nearly empty page. Three queued links
+on a full 275-element page took 2.9 s, 1.0 s and 1.0 s, about five seconds in all.
