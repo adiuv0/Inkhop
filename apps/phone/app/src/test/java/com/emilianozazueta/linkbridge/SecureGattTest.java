@@ -86,6 +86,48 @@ public class SecureGattTest {
         assertEquals(0, outbox.count());
     }
 
+    @Test public void nextLinkIsServedOnTheSameConnectionAfterASave() throws Exception {
+        MainActivity activity = controller.get();
+        // Paired, and no advertiser in this test: the open connection is what matters.
+        activity.getSharedPreferences("linkbridge-pairing-v2", 0).edit().putString("wrapped", "test").commit();
+        set(activity, "adapter", null);
+        LinkItem next = LinkItem.create("https://example.com/next", "Next headline");
+        assertTrue(outbox.enqueue(next));
+
+        SecureChannel first = handshake(1);
+        org.json.JSONObject metadata = new org.json.JSONObject(new String(
+            first.open("phone/metadata", response(read(SecureChannel.METADATA, 3), 3)), StandardCharsets.UTF_8));
+        assertEquals(1, metadata.getInt("keep"));
+        assertEquals(1, metadata.getInt("remaining"));
+        write(SecureChannel.ACK, 4, first.seal("supernote/ack", ack()));
+        verify(server).sendResponse(device, 4, BluetoothGatt.GATT_SUCCESS, 0, null);
+        shadowOf(getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+
+        // The server stays open and a new handshake on the same device gets the next link.
+        verify(server, never()).close();
+        SecureChannel second = handshake(10);
+        String nextMetadata = new String(second.open("phone/metadata", response(read(SecureChannel.METADATA, 12), 12)), StandardCharsets.UTF_8);
+        assertTrue(nextMetadata.contains(next.id));
+        assertTrue(nextMetadata.contains("\"remaining\":0"));
+        byte[] urlFirst = second.open("phone/url-0", response(read(SecureChannel.URL_FIRST, 13), 13));
+        byte[] urlLast = second.open("phone/url-1", response(read(SecureChannel.URL_LAST, 14), 14));
+        assertEquals(next.url, new String(SecureChannel.join(urlFirst, urlLast), StandardCharsets.UTF_8));
+        // The first session's keys cannot confirm the second link.
+        write(SecureChannel.ACK, 15, first.seal("supernote/ack",
+            ("{\"v\":2,\"id\":\"" + next.id + "\",\"status\":\"saved\"}").getBytes(StandardCharsets.UTF_8)));
+        verify(server).sendResponse(device, 15, BluetoothGatt.GATT_FAILURE, 0, null);
+        assertEquals(1, outbox.count());
+    }
+
+    private SecureChannel handshake(int firstId) throws Exception {
+        byte[] challenge = response(read(SecureChannel.CHALLENGE, firstId), firstId);
+        byte[] nonce = SecureChannel.randomBytes(32);
+        SecureChannel client = SecureChannel.client(secret, challenge, nonce);
+        write(SecureChannel.AUTH, firstId + 1, SecureChannel.authentication(secret, challenge, nonce));
+        verify(server).sendResponse(device, firstId + 1, BluetoothGatt.GATT_SUCCESS, 0, null);
+        return client;
+    }
+
     private byte[] ack() {
         return ("{\"v\":2,\"id\":\"" + item.id + "\",\"status\":\"saved\"}").getBytes(StandardCharsets.UTF_8);
     }

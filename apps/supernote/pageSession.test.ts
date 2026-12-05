@@ -238,6 +238,66 @@ describe('page session', () => {
     ]);
   });
 
+  it('uses a page read made before the link arrived', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+
+    await h.session.prefetch();
+    await expect(h.deliver(linkItem('a'))).resolves.toEqual({inserted: true});
+
+    expect(h.calls.readElements).toBe(1);
+    expect(h.calls.saveNote).toBe(2);
+    expect(linksTo(h.saved, 'https://example.com/a')[0].link?.Y).toBe(418);
+    expect(h.session.takeTimings()).toMatchObject({
+      baseline: 'kept',
+      confirm: 'element',
+    });
+  });
+
+  it('lets delivery wait for a page read that is still running', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const readElements = h.api.readElements;
+    h.api.readElements = async (filePath, page) => {
+      await gate;
+      return readElements(filePath, page);
+    };
+
+    h.session.prefetch();
+    const delivery = h.deliver(linkItem('a'));
+    await Promise.resolve();
+    release();
+
+    await expect(delivery).resolves.toEqual({inserted: true});
+    expect(h.calls.readElements).toBe(1);
+    expect(linksTo(h.saved, 'https://example.com/a')).toHaveLength(1);
+  });
+
+  it('rereads the page if it changed after the early read', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+    await h.session.prefetch();
+    h.saved.push(stroke(50, {left: 100, top: 700, right: 900, bottom: 800}));
+
+    await h.deliver(linkItem('a'));
+
+    expect(h.calls.readElements).toBe(2);
+    expect(linksTo(h.saved, 'https://example.com/a')[0].link?.Y).toBe(818);
+  });
+
+  it('falls back to the normal read when the early read fails', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})], {
+      failSaveAt: 1,
+    });
+
+    await expect(h.session.prefetch()).resolves.toBeUndefined();
+    await expect(h.deliver(linkItem('a'))).resolves.toEqual({inserted: true});
+
+    expect(h.calls.readElements).toBe(1);
+    expect(linksTo(h.saved, 'https://example.com/a')).toHaveLength(1);
+  });
+
   it('rereads the page if it changed between links', async () => {
     const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
     await h.deliver(linkItem('a'));

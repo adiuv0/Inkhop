@@ -77,9 +77,15 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
     })
   }
 
-  @ReactMethod fun receiveItem(timeoutMs: Double, promise: Promise) = onMain(promise) {
-    if (session != null) {
-      promise.reject("bluetooth_busy", "An Inkhop receive is already running.")
+  /**
+   * Receives one link. A connection kept open after the previous save is reused
+   * when the phone supports it; otherwise the receive scans after [scanDelayMs].
+   */
+  @ReactMethod fun receiveItem(timeoutMs: Double, scanDelayMs: Double, promise: Promise) = onMain(promise) {
+    val existing = session
+    if (existing != null) {
+      if (existing.idle()) existing.receiveNext(promise, timeoutMs.toLong().coerceIn(3000L, 45000L))
+      else promise.reject("bluetooth_busy", "An Inkhop receive is already running.")
       return@onMain
     }
     if (!pairing.configured()) {
@@ -93,13 +99,14 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
     }
     val current = ReceiveSession(promise, pairing.load(), adapter.bluetoothLeScanner, timeoutMs.toLong().coerceIn(3000L, 45000L))
     session = current
-    current.start()
+    current.start(scanDelayMs.toLong().coerceIn(0L, 5000L))
   }
 
-  @ReactMethod fun acknowledgeItem(id: String, promise: Promise) = onMain(promise) {
+  /** [keepOpen]: more links follow, so keep the connection if the phone supports that. */
+  @ReactMethod fun acknowledgeItem(id: String, keepOpen: Boolean, promise: Promise) = onMain(promise) {
     val current = session
     if (current == null) promise.reject("ack_session_missing", "The secure phone connection has closed. Retry to resend confirmation.")
-    else current.acknowledge(id, promise)
+    else current.acknowledge(id, keepOpen, promise)
   }
 
   @ReactMethod fun cancelReceive(promise: Promise) = onMain(promise) {
@@ -128,8 +135,18 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
     private var metadata: JSONObject? = null
     private var firstUrl: ByteArray? = null
     private var mtu = 23
-    // Milliseconds from the start of the scan to each milestone. Durations only.
-    private val startedAt = SystemClock.elapsedRealtime()
+    /** The phone serves the next link to a new handshake on this connection. */
+    private var phoneKeepsConnection = false
+    /** Keep the connection after the pending confirmation is written. */
+    private var keepAfterAck = false
+    /** Connected and secured once, waiting for the next receiveItem. */
+    private var waiting = false
+    /** Receiving over a kept connection; any failure falls back to a scan. */
+    private var reusing = false
+    private var challengeRetry: Runnable? = null
+    private var delayedScan: Runnable? = null
+    // Milliseconds from the start of each receive to each milestone. Durations only.
+    private var startedAt = SystemClock.elapsedRealtime()
     private val marks = LinkedHashMap<String, Int>()
 
     private fun mark(name: String) {
@@ -141,8 +158,56 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       main.post {
         if (session !== this) return@post
         try { block() }
-        catch (_: Exception) { close("secure_transfer_failed", "Secure transfer failed. Check that both devices use the same pairing code, then retry.") }
+        catch (_: Exception) {
+          if (reusing && receive != null) fallBackToScan()
+          else close("secure_transfer_failed", "Secure transfer failed. Check that both devices use the same pairing code, then retry.")
+        }
       }
+    }
+
+    fun idle() = waiting && receive == null && ack == null && gatt != null
+
+    /** Starts the next receive on the open connection with a fresh handshake. */
+    fun receiveNext(promise: Promise, timeoutMs: Long) {
+      waiting = false
+      reusing = true
+      receive = promise
+      channel = null
+      metadata = null
+      firstUrl = null
+      phoneKeepsConnection = false
+      keepAfterAck = false
+      marks.clear()
+      startedAt = SystemClock.elapsedRealtime()
+      mark("reused")
+      armTimeout(timeoutMs, "receive_timeout", "The next link did not arrive. Reopen Inkhop to continue.")
+      try { read(SecureChannel.CHALLENGE) } catch (_: Exception) { fallBackToScan() }
+    }
+
+    /** The kept connection did not work out: disconnect and find the phone again. */
+    private fun fallBackToScan() {
+      reusing = false
+      challengeRetry?.let(main::removeCallbacks)
+      challengeRetry = null
+      try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
+      gatt = null
+      discovered = false
+      mtu = 23
+      channel = null
+      metadata = null
+      firstUrl = null
+      mark("fallback")
+      startScan()
+    }
+
+    /** The phone answers the challenge only once its next link is ready. */
+    private fun retryChallenge() {
+      challengeRetry = Runnable {
+        challengeRetry = null
+        if (session === this && reusing && receive != null && channel == null) {
+          try { read(SecureChannel.CHALLENGE) } catch (_: Exception) { fallBackToScan() }
+        }
+      }.also { main.postDelayed(it, 150L) }
     }
 
     private fun armTimeout(delay: Long, code: String, message: String) {
@@ -150,12 +215,22 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       timeout = Runnable { if (session === this) close(code, message) }.also { main.postDelayed(it, delay) }
     }
 
-    fun start() {
+    fun start() = start(0L)
+
+    fun start(scanDelayMs: Long) {
+      armTimeout(timeoutMs, "receive_timeout", "No matching phone was found. Open Inkhop on the paired phone and check that both apps are version 0.6 or newer.")
+      if (scanDelayMs <= 0L) { startScan(); return }
+      delayedScan = Runnable {
+        delayedScan = null
+        if (session === this && gatt == null) startScan()
+      }.also { main.postDelayed(it, scanDelayMs) }
+    }
+
+    private fun startScan() {
       try {
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SecureChannel.SERVICE))
             .setServiceData(ParcelUuid(SecureChannel.SERVICE), SecureChannel.pairingId(secret)).build()
         scanner.startScan(listOf(filter), ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scan)
-        armTimeout(timeoutMs, "receive_timeout", "No matching phone was found. Open Inkhop on the paired phone and check that both apps are version 0.6 or newer.")
       } catch (_: Exception) { close("scan_failed", "Could not scan. Check Bluetooth permissions.") }
     }
 
@@ -204,7 +279,8 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       override fun onConnectionStateChange(connection: BluetoothGatt, status: Int, newState: Int) = event {
         if (connection !== gatt) return@event
         if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
-          close("disconnected", "The phone disconnected. Your queued link can be retried.")
+          if (reusing && receive != null) fallBackToScan()
+          else close("disconnected", "The phone disconnected. Your queued link can be retried.")
         } else if (newState == BluetoothProfile.STATE_CONNECTED) {
           mark("connected")
           connection.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
@@ -235,6 +311,9 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
         val value = characteristic.value?.clone()
         event {
           if (connection !== gatt || receive == null) return@event
+          if (status != BluetoothGatt.GATT_SUCCESS && reusing && characteristic.uuid == SecureChannel.CHALLENGE) {
+            retryChallenge(); return@event
+          }
           if (status != BluetoothGatt.GATT_SUCCESS || value == null) throw IllegalStateException("Read failed")
           when (characteristic.uuid) {
             SecureChannel.CHALLENGE -> {
@@ -247,6 +326,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
               metadata = JSONObject(String(decoded, StandardCharsets.UTF_8))
               val meta = metadata!!
               if (meta.optInt("v") != SecureChannel.VERSION || meta.optString("id").length !in 1..128) throw IllegalStateException("Invalid metadata")
+              phoneKeepsConnection = meta.optInt("keep", 0) == 1
               read(SecureChannel.URL_FIRST)
             }
             SecureChannel.URL_FIRST -> {
@@ -266,8 +346,16 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
         else if (characteristic.uuid == SecureChannel.ACK) {
           val pending = ack ?: return@event
           ack = null
-          pending.resolve(true)
-          close("complete", "Delivery complete.")
+          if (keepAfterAck && phoneKeepsConnection) {
+            // Stay connected for the next link; give up the connection if it is not asked for soon.
+            waiting = true
+            reusing = false
+            armTimeout(15000L, "idle", "Inkhop stopped waiting for the next link.")
+            pending.resolve(true)
+          } else {
+            pending.resolve(true)
+            close("complete", "Delivery complete.")
+          }
         }
       }
     }
@@ -293,12 +381,13 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       })
     }
 
-    fun acknowledge(id: String, promise: Promise) {
+    fun acknowledge(id: String, keepOpen: Boolean, promise: Promise) {
       if (receive != null || id != metadata?.optString("id") || channel == null) {
         promise.reject("ack_mismatch", "The saved item does not match this secure session."); return
       }
       if (ack != null) { promise.reject("ack_busy", "Confirmation is already pending."); return }
       ack = promise
+      keepAfterAck = keepOpen
       try {
         val clear = JSONObject().put("v", SecureChannel.VERSION).put("id", id).put("status", "saved").toString().toByteArray(StandardCharsets.UTF_8)
         write(SecureChannel.ACK, channel!!.seal("supernote/ack", clear))
@@ -313,6 +402,11 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       discoveryFallback?.let(main::removeCallbacks)
       timeout = null
       discoveryFallback = null
+      challengeRetry?.let(main::removeCallbacks)
+      challengeRetry = null
+      delayedScan?.let(main::removeCallbacks)
+      delayedScan = null
+      waiting = false
       val pendingReceive = receive
       val pendingAck = ack
       receive = null

@@ -75,6 +75,9 @@ public final class MainActivity extends Activity {
     private PairingStore pairing;
     private byte[] pairingSecret;
     private final Map<String, PeerSession> peers = new HashMap<>();
+    // Set while the next queued link is being prepared on a transport that is
+    // still open, so a connected Supernote can read it without reconnecting.
+    private boolean continueOnOpenTransport;
 
     private static final class PeerSession {
         final SecureChannel.Handshake handshake = new SecureChannel.Handshake();
@@ -267,7 +270,18 @@ public final class MainActivity extends Activity {
     }
 
     private void prepareSending(LinkItem item, boolean enrichShare) {
-        stopSending(null);
+        prepareSending(item, enrichShare, false);
+    }
+
+    private void prepareSending(LinkItem item, boolean enrichShare, boolean keepTransport) {
+        if (keepTransport && gattServer != null) {
+            cancelTitleLookup();
+            pendingPermissionItem = null;
+            activeItem = null;
+            continueOnOpenTransport = true;
+        } else {
+            stopSending(null);
+        }
         showItem(item);
         if ((!enrichShare && !ArticleTitles.useful(item.title, item.url).isEmpty()) ||
             !fetchTitles.isChecked() || !ArticleTitleFetcher.canFetch(item.url)) {
@@ -328,6 +342,19 @@ public final class MainActivity extends Activity {
             status.setText("Pair once first: tap Pair a Supernote, then enter its code in Inkhop on the Supernote. Your link is queued.");
             return;
         }
+        if (continueOnOpenTransport && gattServer != null && pairingSecret != null) {
+            continueOnOpenTransport = false;
+            activeItem = item;
+            status.setText("Sending the next link…");
+            // Re-advertise for receivers that disconnect after each link and scan again.
+            // A failure here must not drop a receiver that is still connected.
+            if (adapter != null && adapter.getBluetoothLeAdvertiser() != null) {
+                stopAdvertising();
+                startAdvertising(transportGeneration, true);
+            }
+            return;
+        }
+        continueOnOpenTransport = false;
         try {
             pairingSecret = pairing.load();
             startBluetoothSending(item);
@@ -421,11 +448,16 @@ public final class MainActivity extends Activity {
     }
 
     private void startAdvertising(long generation) {
+        startAdvertising(generation, false);
+    }
+
+    /** {@code optional}: a failure leaves the current connections running. */
+    private void startAdvertising(long generation, boolean optional) {
         if (generation != transportGeneration) return;
         if (activeItem == null || gattServer == null) return;
         advertiser = adapter.getBluetoothLeAdvertiser();
         if (advertiser == null) {
-            stopSending("Bluetooth is unavailable. The link remains queued.");
+            if (!optional) stopSending("Bluetooth is unavailable. The link remains queued.");
             return;
         }
         AdvertiseSettings settings = new AdvertiseSettings.Builder()
@@ -438,24 +470,28 @@ public final class MainActivity extends Activity {
             .addServiceUuid(new ParcelUuid(SERVICE_UUID))
             .setIncludeDeviceName(false)
             .build();
-        advertiseCallback = createAdvertiseCallback(generation);
+        advertiseCallback = createAdvertiseCallback(generation, optional);
         try {
             AdvertiseData scanResponse = new AdvertiseData.Builder()
                 .addServiceData(new ParcelUuid(SERVICE_UUID), SecureChannel.pairingId(pairingSecret)).build();
             advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback);
         } catch (SecurityException error) {
-            stopSending("Bluetooth permission is unavailable. The link remains queued.");
+            if (!optional) stopSending("Bluetooth permission is unavailable. The link remains queued.");
         } catch (Exception error) {
-            stopSending("Bluetooth became unavailable. The link remains queued.");
+            if (!optional) stopSending("Bluetooth became unavailable. The link remains queued.");
         }
     }
 
     private AdvertiseCallback createAdvertiseCallback(long generation) {
+        return createAdvertiseCallback(generation, false);
+    }
+
+    private AdvertiseCallback createAdvertiseCallback(long generation, boolean optional) {
         return new AdvertiseCallback() {
             @Override
             public void onStartSuccess(AdvertiseSettings settings) {
                 runOnUiThread(() -> {
-                    if (generation != transportGeneration) return;
+                    if (generation != transportGeneration || optional) return;
                     status.setText("Ready. Open Inkhop in the destination note.");
                 });
             }
@@ -463,7 +499,7 @@ public final class MainActivity extends Activity {
             @Override
             public void onStartFailure(int errorCode) {
                 runOnUiThread(() -> {
-                    if (generation != transportGeneration) return;
+                    if (generation != transportGeneration || optional) return;
                     stopSending("Bluetooth sender failed to start (code " + errorCode + "). The link remains queued.");
                 });
             }
@@ -491,8 +527,9 @@ public final class MainActivity extends Activity {
                     if (newState == BluetoothProfile.STATE_CONNECTED) {
                         status.setText("Authenticating Supernote…");
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED && activeItem != null) {
-                        peers.remove(device.getAddress());
-                        status.setText("Connection ended before save confirmation. Ready to retry.");
+                        PeerSession ended = peers.remove(device.getAddress());
+                        // A receiver that disconnects between links has no session left here.
+                        if (ended != null) status.setText("Connection ended before save confirmation. Ready to retry.");
                     }
                 });
             }
@@ -606,12 +643,19 @@ public final class MainActivity extends Activity {
                         sendGattResponse(device, requestId, result, offset, null);
                     }
                     if (result == BluetoothGatt.GATT_SUCCESS && acknowledgedId != null) {
-                        // Stop advertising at once so the Supernote cannot reconnect to
-                        // this finished item while it looks for the next one.
-                        stopAdvertising();
-                        status.postDelayed(() -> {
-                            if (generation == transportGeneration) finishAcknowledgedItem();
-                        }, 250);
+                        LinkItem next = outbox.latest();
+                        if (next != null) {
+                            // Keep this connection open. The receiver starts a fresh secure
+                            // session for the next link on it instead of reconnecting.
+                            continueWithNext(next, device.getAddress());
+                        } else {
+                            // Stop advertising at once so the Supernote cannot reconnect to
+                            // this finished item.
+                            stopAdvertising();
+                            status.postDelayed(() -> {
+                                if (generation == transportGeneration) finishAcknowledgedItem();
+                            }, 250);
+                        }
                     }
                 });
             }
@@ -633,6 +677,15 @@ public final class MainActivity extends Activity {
             // Keep going: the Supernote receives every waiting link while Inkhop is open there.
             prepareSending(next);
         }
+    }
+
+    /** Moves to the next queued link while the GATT server and its connections stay open. */
+    private void continueWithNext(LinkItem next, String address) {
+        // The finished session must not be reused: the next link needs a new handshake.
+        peers.remove(address);
+        activeItem = null;
+        updateOutboxStatus();
+        prepareSending(next, false, true);
     }
 
     private void sendGattResponse(BluetoothDevice device, int requestId, int result, int offset, byte[] value) {
@@ -704,6 +757,7 @@ public final class MainActivity extends Activity {
 
     private void stopBluetoothTransport() {
         transportGeneration++;
+        continueOnOpenTransport = false;
         peers.clear();
         stopAdvertising();
         if (gattServer != null) {

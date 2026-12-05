@@ -3,6 +3,8 @@ package com.linkbridgesupernote;
 import android.app.Application;
 import android.bluetooth.*;
 import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import com.linkbridge.protocol.SecureChannel;
 import android.os.Looper;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
@@ -104,6 +106,77 @@ public class ReceiveSessionTest {
         assertSame(current, field(module, "session"));
         verify(oldPromise).reject("receive_cancelled", "Cancelled");
         verifyNoMoreInteractions(oldPromise);
+        verifyNoInteractions(next);
+    }
+
+    @Test public void confirmedSaveKeepsTheConnectionOnlyWhenBothSidesWantIt() throws Exception {
+        Object current = session(null);
+        BluetoothGatt connection = mock(BluetoothGatt.class);
+        set(current, "gatt", connection);
+        Promise ack = mock(Promise.class);
+        set(current, "ack", ack);
+        set(current, "keepAfterAck", true);
+        set(current, "phoneKeepsConnection", true);
+        BluetoothGattCallback callback = (BluetoothGattCallback) field(current, "callback");
+        callback.onCharacteristicWrite(connection, new BluetoothGattCharacteristic(SecureChannel.ACK, 0, 0), 0);
+        shadowOf(Looper.getMainLooper()).idle();
+        verify(ack).resolve(true);
+        assertSame(current, field(module, "session"));
+        assertTrue((Boolean) field(current, "waiting"));
+        verify(connection, never()).close();
+        // Nobody asks for another link: the connection is let go.
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(16));
+        assertNull(field(module, "session"));
+        verify(connection).close();
+        verifyNoMoreInteractions(ack);
+    }
+
+    @Test public void confirmedSaveClosesForAnOlderPhone() throws Exception {
+        Object current = session(null);
+        BluetoothGatt connection = mock(BluetoothGatt.class);
+        set(current, "gatt", connection);
+        Promise ack = mock(Promise.class);
+        set(current, "ack", ack);
+        set(current, "keepAfterAck", true);
+        BluetoothGattCallback callback = (BluetoothGattCallback) field(current, "callback");
+        callback.onCharacteristicWrite(connection, new BluetoothGattCharacteristic(SecureChannel.ACK, 0, 0), 0);
+        shadowOf(Looper.getMainLooper()).idle();
+        verify(ack).resolve(true);
+        assertNull(field(module, "session"));
+        verify(connection).close();
+    }
+
+    @Test public void keptConnectionIsReusedAndFallsBackToScanningWhenItDrops() throws Exception {
+        Object current = session(null);
+        BluetoothLeScanner scanner = (BluetoothLeScanner) field(current, "scanner");
+        BluetoothGatt connection = mock(BluetoothGatt.class);
+        BluetoothGattService service = new BluetoothGattService(SecureChannel.SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY);
+        BluetoothGattCharacteristic challenge = new BluetoothGattCharacteristic(SecureChannel.CHALLENGE, 0, 0);
+        service.addCharacteristic(challenge);
+        when(connection.getService(SecureChannel.SERVICE)).thenReturn(service);
+        when(connection.readCharacteristic(any())).thenReturn(true);
+        set(current, "gatt", connection);
+        set(current, "waiting", true);
+
+        Promise next = mock(Promise.class);
+        module.receiveItem(10000.0, 600.0, next);
+        shadowOf(Looper.getMainLooper()).idle();
+        verify(connection).readCharacteristic(challenge);
+        verify(scanner, never()).startScan(anyList(), any(), any(ScanCallback.class));
+
+        // The phone is still preparing the next link: ask again shortly.
+        BluetoothGattCallback callback = (BluetoothGattCallback) field(current, "callback");
+        callback.onCharacteristicRead(connection, challenge, BluetoothGatt.GATT_FAILURE);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200));
+        verify(connection, times(2)).readCharacteristic(challenge);
+
+        // An older phone drops the connection instead: scan for it in the same receive.
+        callback.onConnectionStateChange(connection, 0, BluetoothProfile.STATE_DISCONNECTED);
+        shadowOf(Looper.getMainLooper()).idle();
+        verify(connection).close();
+        verify(scanner).startScan(anyList(), any(), any(ScanCallback.class));
+        assertSame(current, field(module, "session"));
+        assertNull(field(current, "gatt"));
         verifyNoInteractions(next);
     }
 
