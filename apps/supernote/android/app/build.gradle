@@ -192,8 +192,8 @@ android {
         applicationId "com.linkbridgesupernote"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 18
-        versionName "0.7.2"
+        versionCode 19
+        versionName "0.8.0"
     }
     buildTypes {
         release {

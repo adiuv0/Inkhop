@@ -4,16 +4,20 @@ import android.bluetooth.*
 import android.bluetooth.le.*
 import android.content.Context
 import android.graphics.Paint
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
 import android.os.SystemClock
 import com.facebook.react.bridge.*
 import com.linkbridge.protocol.SecureChannel
+import com.linkbridge.protocol.StreamFrames
 import com.linkbridge.storage.DeliveryStore
 import com.linkbridge.storage.PairingStore
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import org.json.JSONObject
 import kotlin.math.ceil
 
@@ -24,6 +28,40 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
   private val pairing = PairingStore(context)
   private val deliveries = DeliveryStore(context)
   private var session: ReceiveSession? = null
+  private val streamHealth = StreamHealth()
+
+  /**
+   * Remembers when the L2CAP channel keeps failing on this device, so that GATT
+   * is used straight away instead of paying for a failed attempt on every link.
+   */
+  private inner class StreamHealth {
+    private val preferences get() = context.getSharedPreferences("inkhop_transport", Context.MODE_PRIVATE)
+
+    fun allowed(): Boolean {
+      val failures = preferences.getInt("l2cap_failures", 0)
+      val lastFailure = preferences.getLong("l2cap_failed_at", 0L)
+      return failures < 2 || System.currentTimeMillis() - lastFailure > RETRY_STREAM_AFTER_MS
+    }
+
+    fun failed() {
+      preferences.edit()
+          .putInt("l2cap_failures", preferences.getInt("l2cap_failures", 0) + 1)
+          .putLong("l2cap_failed_at", System.currentTimeMillis())
+          .apply()
+    }
+
+    fun worked() = reset()
+
+    fun reset() {
+      if (preferences.getInt("l2cap_failures", 0) != 0) preferences.edit().remove("l2cap_failures").remove("l2cap_failed_at").apply()
+    }
+  }
+
+  private companion object {
+    /** Longer than this to open the channel and GATT is used instead. */
+    const val STREAM_CONNECT_LIMIT_MS = 3000L
+    const val RETRY_STREAM_AFTER_MS = 12 * 60 * 60 * 1000L
+  }
 
   override fun getName() = "LinkBridgeProbe"
 
@@ -44,6 +82,8 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
     }
     session?.close("pairing_changed", "Pairing changed. Start receiving again.")
     pairing.save(secret)
+    // A new pairing deserves a fresh try of the faster channel.
+    streamHealth.reset()
     promise.resolve(true)
   }
 
@@ -145,6 +185,11 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
     private var reusing = false
     private var challengeRetry: Runnable? = null
     private var delayedScan: Runnable? = null
+    /** A direct L2CAP channel to the phone, used instead of GATT when the phone offers one. */
+    private var stream: StreamLink? = null
+    private var streamWatchdog: Runnable? = null
+    /** A challenge the phone sent for the next link before it was asked for. */
+    private var earlyChallenge: ByteArray? = null
     // Milliseconds from the start of each receive to each milestone. Durations only.
     private var startedAt = SystemClock.elapsedRealtime()
     private val marks = LinkedHashMap<String, Int>()
@@ -165,7 +210,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       }
     }
 
-    fun idle() = waiting && receive == null && ack == null && gatt != null
+    fun idle() = waiting && receive == null && ack == null && (gatt != null || stream != null)
 
     /** Starts the next receive on the open connection with a fresh handshake. */
     fun receiveNext(promise: Promise, timeoutMs: Long) {
@@ -181,6 +226,17 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       startedAt = SystemClock.elapsedRealtime()
       mark("reused")
       armTimeout(timeoutMs, "receive_timeout", "The next link did not arrive. Reopen Inkhop to continue.")
+      val link = stream
+      if (link != null) {
+        // On a stream the phone sends the next challenge by itself once that link is ready.
+        mark("l2cap")
+        val early = earlyChallenge
+        earlyChallenge = null
+        if (early != null) {
+          try { answerChallenge(link, early) } catch (_: Exception) { fallBackToScan() }
+        }
+        return
+      }
       try { read(SecureChannel.CHALLENGE) } catch (_: Exception) { fallBackToScan() }
     }
 
@@ -191,6 +247,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       challengeRetry = null
       try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
       gatt = null
+      closeStream()
       discovered = false
       mtu = 23
       channel = null
@@ -222,7 +279,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       if (scanDelayMs <= 0L) { startScan(); return }
       delayedScan = Runnable {
         delayedScan = null
-        if (session === this && gatt == null) startScan()
+        if (session === this && gatt == null && stream == null) startScan()
       }.also { main.postDelayed(it, scanDelayMs) }
     }
 
@@ -241,11 +298,157 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
     }
 
     private fun connect(result: ScanResult) {
-      if (gatt != null) return
+      if (gatt != null || stream != null) return
       mark("found")
       scanner.stopScan(scan)
-      gatt = result.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+      val psm = StreamFrames.psm(result.scanRecord?.getServiceData(ParcelUuid(SecureChannel.SERVICE)))
+      if (psm > 0 && streamHealth.allowed()) connectStream(result.device, psm) else connectGatt(result.device)
+    }
+
+    private fun connectGatt(device: BluetoothDevice) {
+      gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
       if (gatt == null) close("connect_failed", "Could not connect to the paired phone.")
+    }
+
+    /**
+     * Opens the phone's L2CAP channel. Nothing is discovered on it, so the link
+     * arrives seconds sooner than over GATT. Any failure before the link has
+     * arrived falls back to GATT on the same phone.
+     */
+    private fun connectStream(device: BluetoothDevice, psm: Int) {
+      val socket = if (Build.VERSION.SDK_INT < 29) null else {
+        try { device.createInsecureL2capChannel(psm) } catch (_: Exception) { null } catch (_: LinkageError) { null }
+      }
+      if (socket == null) { streamHealth.failed(); mark("l2capFailed"); connectGatt(device); return }
+      val link = StreamLink(device, socket)
+      stream = link
+      mark("l2cap")
+      streamWatchdog = Runnable {
+        streamWatchdog = null
+        if (session === this && stream === link && !link.connected) streamFailed(link)
+      }.also { main.postDelayed(it, STREAM_CONNECT_LIMIT_MS) }
+      Thread({
+        try {
+          socket.connect()
+          event {
+            if (stream !== link) return@event
+            link.connected = true
+            streamWatchdog?.let(main::removeCallbacks)
+            streamWatchdog = null
+            mark("connected")
+          }
+          val input = socket.inputStream
+          while (true) {
+            val frame = StreamFrames.read(input)
+            event { if (stream === link) onStreamFrame(link, frame) }
+          }
+        } catch (_: Exception) {
+          event { if (stream === link) streamFailed(link) }
+        }
+      }, "inkhop-l2cap").apply { isDaemon = true }.start()
+    }
+
+    private fun answerChallenge(link: StreamLink, challenge: ByteArray) {
+      val nonce = SecureChannel.randomBytes(32)
+      channel = SecureChannel.client(secret, challenge, nonce)
+      link.send(StreamFrames.AUTH, SecureChannel.authentication(secret, challenge, nonce))
+    }
+
+    private fun onStreamFrame(link: StreamLink, frame: StreamFrames.Frame) {
+      when (frame.type) {
+        StreamFrames.CHALLENGE -> {
+          if (receive == null) { if (waiting) earlyChallenge = frame.payload; return }
+          answerChallenge(link, frame.payload)
+        }
+        StreamFrames.METADATA -> {
+          if (receive == null) return
+          mark("authenticated")
+          val decoded = channel!!.open("phone/metadata", frame.payload)
+          metadata = JSONObject(String(decoded, StandardCharsets.UTF_8))
+          val meta = metadata!!
+          if (meta.optInt("v") != SecureChannel.VERSION || meta.optString("id").length !in 1..128) throw IllegalStateException("Invalid metadata")
+          phoneKeepsConnection = meta.optInt("keep", 0) == 1
+        }
+        StreamFrames.URL_FIRST -> { if (receive != null) firstUrl = channel!!.open("phone/url-0", frame.payload) }
+        StreamFrames.URL_LAST -> {
+          if (receive == null) return
+          deliver(SecureChannel.join(firstUrl ?: throw IllegalStateException("Missing URL prefix"), channel!!.open("phone/url-1", frame.payload)))
+          streamHealth.worked()
+        }
+        StreamFrames.ACK_RESULT -> {
+          val pending = ack ?: return
+          if (frame.payload.size != 1 || frame.payload[0] != 1.toByte()) throw IllegalStateException("Confirmation rejected")
+          ack = null
+          finishAck(pending)
+        }
+        else -> throw IllegalStateException("Unexpected frame")
+      }
+    }
+
+    /** The channel could not be opened or has dropped. */
+    private fun streamFailed(link: StreamLink) {
+      if (stream !== link) return
+      val delivered = metadata != null && receive == null
+      closeStream()
+      when {
+        // Waiting for a kept connection's next link: find the phone again.
+        reusing && receive != null -> fallBackToScan()
+        // Nothing has arrived yet: the phone also serves this link over GATT.
+        receive != null && !delivered -> {
+          streamHealth.failed()
+          channel = null
+          metadata = null
+          firstUrl = null
+          mark("l2capFailed")
+          connectGatt(link.device)
+        }
+        else -> close("disconnected", "The phone disconnected. Your queued link can be retried.")
+      }
+    }
+
+    private fun closeStream() {
+      streamWatchdog?.let(main::removeCallbacks)
+      streamWatchdog = null
+      earlyChallenge = null
+      stream?.close()
+      stream = null
+    }
+
+    /** After the phone has accepted the confirmation, on either transport. */
+    private fun finishAck(pending: Promise) {
+      if (keepAfterAck && phoneKeepsConnection) {
+        // Stay connected for the next link; give up the connection if it is not asked for soon.
+        waiting = true
+        reusing = false
+        armTimeout(15000L, "idle", "Inkhop stopped waiting for the next link.")
+        pending.resolve(true)
+      } else {
+        pending.resolve(true)
+        close("complete", "Delivery complete.")
+      }
+    }
+
+    private inner class StreamLink(val device: BluetoothDevice, private val socket: BluetoothSocket) {
+      var connected = false
+      private val writer: ExecutorService = Executors.newSingleThreadExecutor()
+
+      /** Writes off the main thread; a failed write ends the link like a disconnect. */
+      fun send(type: Int, payload: ByteArray) {
+        val frame = StreamFrames.encode(type, payload)
+        writer.execute {
+          try {
+            socket.outputStream.write(frame)
+            socket.outputStream.flush()
+          } catch (_: Exception) {
+            event { if (stream === this@StreamLink) streamFailed(this@StreamLink) }
+          }
+        }
+      }
+
+      fun close() {
+        writer.shutdown()
+        try { socket.close() } catch (_: Exception) {}
+      }
     }
 
     private fun discover(connection: BluetoothGatt) {
@@ -346,16 +549,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
         else if (characteristic.uuid == SecureChannel.ACK) {
           val pending = ack ?: return@event
           ack = null
-          if (keepAfterAck && phoneKeepsConnection) {
-            // Stay connected for the next link; give up the connection if it is not asked for soon.
-            waiting = true
-            reusing = false
-            armTimeout(15000L, "idle", "Inkhop stopped waiting for the next link.")
-            pending.resolve(true)
-          } else {
-            pending.resolve(true)
-            close("complete", "Delivery complete.")
-          }
+          finishAck(pending)
         }
       }
     }
@@ -390,7 +584,9 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       keepAfterAck = keepOpen
       try {
         val clear = JSONObject().put("v", SecureChannel.VERSION).put("id", id).put("status", "saved").toString().toByteArray(StandardCharsets.UTF_8)
-        write(SecureChannel.ACK, channel!!.seal("supernote/ack", clear))
+        val sealed = channel!!.seal("supernote/ack", clear)
+        val link = stream
+        if (link != null) link.send(StreamFrames.ACK, sealed) else write(SecureChannel.ACK, sealed)
         armTimeout(10000L, "ack_timeout", "The phone did not confirm receipt. Retry without inserting again.")
       } catch (_: Exception) { close("ack_failed", "Could not send secure confirmation. Retry without inserting again.") }
     }
@@ -414,6 +610,7 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       try { scanner.stopScan(scan) } catch (_: Exception) {}
       try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
       gatt = null
+      closeStream()
       channel = null
       secret.fill(0)
       pendingReceive?.reject(code, message)

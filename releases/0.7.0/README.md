@@ -149,4 +149,35 @@ Both apps change. Each still works with the other side's older version.
 
 Unchanged: the journal, the save that must succeed, the readback of the inserted link
 and the encrypted, authenticated confirmation still gate every delete on the phone.
-Not yet timed on a device.
+Timed on the Pixel and Nomad on 2026-12-05 with single links: 4.3 s on an empty page
+and 5.7 s on a full 377-element page. Three queued links are not timed yet.
+
+## Phone app and plugin 0.8.0: a direct Bluetooth channel
+
+With 0.7.2, Bluetooth was about four fifths of a receive, and about three seconds of
+it was the Supernote discovering the phone's whole attribute database, which a GATT
+connection requires every time (`docs/PERFORMANCE-NOTES.md`).
+
+- **The phone also listens on an LE L2CAP channel** and advertises its channel
+  number after the discovery hint. A channel has no attribute database, so there is
+  nothing to discover.
+- **The plugin uses the channel when the phone offers one.** The handshake, the
+  sealed records and the confirmation are the same as over GATT; only the carrier
+  differs. The framing is shared code used by both apps
+  (`shared/java/com/linkbridge/protocol/StreamFrames.java`).
+- **Queued links use the same channel.** The phone sends a new challenge when the
+  next link is ready, and each link still gets its own handshake keys.
+- **GATT stays as the fallback.** If the channel is not open within three seconds or
+  fails before a link has arrived, the plugin connects to the same phone over GATT.
+  After two failures in a row it skips the channel for twelve hours.
+- `InkhopTiming` marks `l2cap` when the channel is used and `l2capFailed` when it
+  fell back.
+
+Compatibility: an older plugin still finds a 0.8.0 phone, because scan filters match
+the discovery hint as a prefix, and uses GATT. A 0.8.0 plugin uses GATT with an older
+phone. `docs/SECURE-PROTOCOL.md` describes the channel.
+
+Verification: 71 phone tests (one network-dependent test skipped), 50 Jest tests and
+11 native tests pass, including the stream exchange, a wrong pairing code, a channel
+that will not open and a channel that keeps failing. Whether the Nomad's Bluetooth
+controller opens the channel reliably, and how fast, is not yet measured on a device.

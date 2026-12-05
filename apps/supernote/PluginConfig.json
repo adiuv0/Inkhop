@@ -4,8 +4,8 @@
     "iconPath":  "",
     "desc":  "Reliable offline phone-to-Supernote web link transfer",
     "name":  "InkhopSupernote",
-    "versionCode":  "18",
-    "versionName":  "0.7.2",
+    "versionCode":  "19",
+    "versionName":  "0.8.0",
     "jsMainPath":  "index",
     "nativeCodePackage":  "/app.npk",
     "reactPackages":  [

@@ -5,6 +5,7 @@ import android.bluetooth.*;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import com.linkbridge.protocol.SecureChannel;
+import com.linkbridge.protocol.StreamFrames;
 import android.os.Looper;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactApplicationContext;
@@ -178,6 +179,111 @@ public class ReceiveSessionTest {
         assertSame(current, field(module, "session"));
         assertNull(field(current, "gatt"));
         verifyNoInteractions(next);
+    }
+
+    @Config(sdk = 35, application = Application.class)
+    @Test public void phoneWithAChannelIsAnsweredOverItWithoutGatt() throws Exception {
+        Promise promise = mock(Promise.class);
+        Object current = session(promise);
+        BluetoothDevice device = mock(BluetoothDevice.class);
+        BluetoothSocket socket = mock(BluetoothSocket.class);
+        java.io.PipedOutputStream toPlugin = new java.io.PipedOutputStream();
+        java.io.PipedInputStream fromPlugin = new java.io.PipedInputStream(4096);
+        when(socket.getInputStream()).thenReturn(new java.io.PipedInputStream(toPlugin, 4096));
+        when(socket.getOutputStream()).thenReturn(new java.io.PipedOutputStream(fromPlugin));
+        when(device.createInsecureL2capChannel(0x00C1)).thenReturn(socket);
+
+        connect(current, device, StreamFrames.serviceData(SecureChannel.pairingId(new byte[16]), 0x00C1));
+        SecureChannel.Handshake phone = new SecureChannel.Handshake();
+        StreamFrames.write(toPlugin, StreamFrames.CHALLENGE, phone.challengeBytes());
+        pumpUntil(() -> fromPlugin.available() >= 3 + 65);
+        StreamFrames.Frame proof = StreamFrames.read(fromPlugin);
+
+        assertEquals(StreamFrames.AUTH, proof.type);
+        // The proof is valid for the session's pairing secret, so the phone would unlock the link.
+        assertNotNull(phone.accept(new byte[16], proof.payload));
+        verify(device, never()).connectGatt(any(), anyBoolean(), any(), anyInt());
+        verifyNoInteractions(promise);
+        toPlugin.close();
+    }
+
+    @Config(sdk = 35, application = Application.class)
+    @Test public void channelThatWillNotOpenFallsBackToGattOnTheSamePhone() throws Exception {
+        Promise promise = mock(Promise.class);
+        Object current = session(promise);
+        BluetoothDevice device = mock(BluetoothDevice.class);
+        BluetoothSocket socket = mock(BluetoothSocket.class);
+        doThrow(new java.io.IOException("refused")).when(socket).connect();
+        when(device.createInsecureL2capChannel(0x00C1)).thenReturn(socket);
+        when(device.connectGatt(any(), anyBoolean(), any(), anyInt())).thenReturn(mock(BluetoothGatt.class));
+
+        connect(current, device, StreamFrames.serviceData(SecureChannel.pairingId(new byte[16]), 0x00C1));
+        pumpUntil(() -> field(current, "gatt") != null);
+
+        verify(device).connectGatt(any(), eq(false), any(), eq(BluetoothDevice.TRANSPORT_LE));
+        assertNull(field(current, "stream"));
+        assertSame(current, field(module, "session"));
+        verifyNoInteractions(promise);
+    }
+
+    @Config(sdk = 35, application = Application.class)
+    @Test public void channelThatKeepsFailingIsSkipped() throws Exception {
+        BluetoothDevice device = mock(BluetoothDevice.class);
+        BluetoothSocket socket = mock(BluetoothSocket.class);
+        doThrow(new java.io.IOException("refused")).when(socket).connect();
+        when(device.createInsecureL2capChannel(0x00C1)).thenReturn(socket);
+        when(device.connectGatt(any(), anyBoolean(), any(), anyInt())).thenAnswer(call -> mock(BluetoothGatt.class));
+        byte[] data = StreamFrames.serviceData(SecureChannel.pairingId(new byte[16]), 0x00C1);
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Object current = session(mock(Promise.class));
+            connect(current, device, data);
+            pumpUntil(() -> field(current, "gatt") != null);
+            Method close = sessionClass.getDeclaredMethod("close", String.class, String.class);
+            close.setAccessible(true);
+            close.invoke(current, "receive_cancelled", "Cancelled");
+        }
+
+        // Two failed tries, then straight to GATT.
+        verify(device, times(2)).createInsecureL2capChannel(0x00C1);
+        verify(device, times(3)).connectGatt(any(), anyBoolean(), any(), anyInt());
+    }
+
+    @Test public void phoneWithoutAChannelUsesGatt() throws Exception {
+        Object current = session(mock(Promise.class));
+        BluetoothDevice device = mock(BluetoothDevice.class);
+        when(device.connectGatt(any(), anyBoolean(), any(), anyInt())).thenReturn(mock(BluetoothGatt.class));
+
+        connect(current, device, SecureChannel.pairingId(new byte[16]));
+        shadowOf(Looper.getMainLooper()).idle();
+
+        verify(device).connectGatt(any(), eq(false), any(), eq(BluetoothDevice.TRANSPORT_LE));
+        assertNull(field(current, "stream"));
+    }
+
+    private interface Check { boolean ready() throws Exception; }
+
+    /** Runs main-looper work posted by the channel's own threads until the condition holds. */
+    private static void pumpUntil(Check check) throws Exception {
+        long deadline = System.currentTimeMillis() + 5000;
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle();
+            if (check.ready()) return;
+            if (System.currentTimeMillis() > deadline) throw new AssertionError("Timed out waiting for the channel");
+            Thread.sleep(10);
+        }
+    }
+
+    /** Hands the session a scan result for a phone advertising the given service data. */
+    private void connect(Object current, BluetoothDevice device, byte[] serviceData) throws Exception {
+        android.bluetooth.le.ScanRecord record = mock(android.bluetooth.le.ScanRecord.class);
+        when(record.getServiceData(any())).thenReturn(serviceData);
+        android.bluetooth.le.ScanResult result = mock(android.bluetooth.le.ScanResult.class);
+        when(result.getDevice()).thenReturn(device);
+        when(result.getScanRecord()).thenReturn(record);
+        Method connect = sessionClass.getDeclaredMethod("connect", android.bluetooth.le.ScanResult.class);
+        connect.setAccessible(true);
+        connect.invoke(current, result);
     }
 
     private Object session(Promise promise) throws Exception {
