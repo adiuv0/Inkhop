@@ -4,7 +4,7 @@
 
 Inkhop transfers the shared URL and article title directly from the Android phone to the Supernote over a short-lived Bluetooth Low Energy connection. It does not use a relay, cloud service, shared LAN, analytics service, or Inkhop account.
 
-Since the 0.6.0 candidate, the phone app has internet permission for optional author/title lookup.
+Since 0.8.0, the first published version with it, the phone app has internet permission for optional author/title lookup.
 Every new share can request its HTTPS page, even when the sharing app supplies a
 title, to obtain the author. It follows up to five HTTPS redirects and reads title
 metadata plus author/byline metadata or article JSON-LD. This contacts the publisher
@@ -23,7 +23,7 @@ guessed from the publication name.
 
 Pending links are stored in the app's private local preferences until the Supernote confirms that the note was saved. Android backup is disabled for the app. The released 0.5.0 phone build has no internet permission.
 
-Since the 0.6.0 candidate, the Supernote plugin stores a recovery journal containing a pending item's
+Since 0.8.0, the Supernote plugin stores a recovery journal containing a pending item's
 URL, note path, page, and pre-existing matching link IDs. Successful save/readback
 atomically replaces that entry with a completed item ID; completed IDs are retained
 without eviction. Failed/interrupted deliveries keep the journal for recovery.
@@ -34,13 +34,13 @@ protection; Inkhop does not add encryption at rest to these contents.
 
 Release packaging removes an upstream Supernote SDK debug statement that would otherwise print API parameters such as URLs, titles, and note paths to the device log.
 
-## Current public-beta limitation
+## The earlier 0.5.0 beta
 
-The published 0.5.0 beta does not authenticate the nearby phone at the application layer. The service is advertised only while a link is waiting, and the Supernote scans only while its action is open, which keeps the exposure window short. Nevertheless, a sufficiently close device could theoretically impersonate one side, inject a link, or observe an unprotected Bluetooth session.
+The 0.5.0 beta does not authenticate the nearby phone at the application layer. The service is advertised only while a link is waiting, and the Supernote scans only while its action is open, which keeps the exposure window short. Nevertheless, a sufficiently close device could theoretically impersonate one side, inject a link, or observe an unprotected Bluetooth session.
 
-Do not use the published beta for secret, credential-bearing, medical, legal, or otherwise sensitive URLs in a hostile radio environment. The candidate described next replaces this with pairing and encrypted sessions, which must be physically validated before calling Inkhop a stable public release.
+Do not use 0.5.0 for secret, credential-bearing, medical, legal, or otherwise sensitive URLs in a hostile radio environment. 0.8.0 replaces this with the pairing and encrypted sessions described next. They have not yet been tested against an unpaired device or independently reviewed, so the same caution applies until they have.
 
-## Candidate security (0.6.0 and later)
+## Security in 0.8.0
 
 One-time setup exchanges a random 128-bit secret as a 32-character code entered
 locally on the Supernote. Both devices wrap it using Android Keystore. The code

@@ -1,25 +1,25 @@
 # Public beta release checklist
 
-The checked items below record the **historical 0.5.0 release**, not approval to
-publish the current working tree. The current candidate (the 0.6.0 work, receiving
-every waiting link, and the Inkhop rename, versioned 0.7.0) additionally requires:
+The **0.8.0 public beta** was published on 2026-12-05 with the owner's explicit
+authorization. Its additional checks stand as follows. The unchecked ones were not
+done before publication; the 0.8.0 release notes say so, and they remain open:
 
 - [x] Author/title lookup, delivery journal, session isolation, outbox capacity,
   settings-preserving restore, and fail-closed packaging implemented and tested.
 - [x] Pairing/encrypted protocol implemented; automated forged-read/ACK, wrong-key,
   tamper/replay, and stale-callback tests pass.
 - [x] Pinned compatibility rebuild includes licenses, source, and provenance.
-- [ ] Install both candidate apps and verify one-time Keystore-backed pairing. The
+- [x] Install both candidate apps and verify one-time Keystore-backed pairing. The
   Supernote plugin upgrades in place; the phone app is a fresh install under the
   Inkhop application ID and needs a new pairing code.
-- [ ] Queue three links and verify one opening of the Supernote plugin saves all of them.
+- [x] Queue three links and verify one opening of the Supernote plugin saves all of them.
 - [ ] Share the supplied Substack article on cellular, receive with Supernote
   Wi-Fi off, inspect the author/title, reposition, sync, and click it in Obsidian.
 - [ ] Test Unicode/long labels, dense-page placement, and stable saved link UUIDs.
 - [ ] Interrupt receive/save/ACK, restart, and verify journal recovery without duplicates.
 - [ ] Use a separate untrusted BLE peer and verify no URL disclosure/insertion/ACK.
 - [ ] Complete independent secure-protocol review before claiming stable security.
-- [ ] Run hosted CI, verify final checksums, and explicitly authorize publication.
+- [x] Run hosted CI, verify final checksums, and explicitly authorize publication.
 
 ## Required before posting
 
