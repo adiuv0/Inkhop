@@ -68,6 +68,9 @@ final class LinkItem {
                 .put("title", candidateTitle)
                 .put("createdAt", createdAt)
                 .put("remaining", Math.max(0, remaining))
+                // This phone keeps the connection open after a confirmed save and
+                // serves the next link to a new handshake on it.
+                .put("keep", 1)
                 .toString();
             if (encoded.getBytes(StandardCharsets.UTF_8).length <= MAX_METADATA_BYTES) {
                 return encoded;

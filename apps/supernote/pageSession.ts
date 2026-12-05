@@ -158,6 +158,8 @@ export function createPageSession(api: PageApi) {
   let lastInserted: {rect: PageRect; pageSize: PageSize} | null = null;
   let timings: Timings = {};
   const exactBounds = new WeakMap<PageElement, PageRect>();
+  /** A page read started early; page work waits for it so reads never overlap. */
+  let warming: Promise<void> = Promise.resolve();
 
   async function timed<T>(name: string, work: () => Promise<T>): Promise<T> {
     const started = Date.now();
@@ -261,11 +263,32 @@ export function createPageSession(api: PageApi) {
     return newest ? api.staticBounds(newest, current.pageSize) : null;
   }
 
+  /**
+   * Saves and reads the current page ahead of time, so that the slow read can
+   * run while Bluetooth is still connecting. The first inspect() then only
+   * checks that nothing was added or removed since. Never rejects: a failed
+   * read leaves the normal full read to inspect().
+   */
+  function prefetch(): Promise<void> {
+    warming = timed('prefetchMs', async () => {
+      try {
+        const {filePath, page} = await api.currentDestination();
+        await api.saveNote();
+        await assertDestination({filePath, page});
+        state = await readWholePage(filePath, page);
+      } catch {
+        state = null;
+      }
+    });
+    return warming;
+  }
+
   /** Flushes the editor, verifies the destination, then reads stable link IDs. */
   async function inspect(
     item: LinkBridgeItem,
     expected?: DeliverySnapshot,
   ): Promise<DeliverySnapshot> {
+    await warming;
     const {filePath, page} = await api.currentDestination();
     const target = expected ?? {filePath, page, linkIds: []};
     if (filePath !== target.filePath || page !== target.page) {
@@ -383,6 +406,7 @@ export function createPageSession(api: PageApi) {
     expected: DeliverySnapshot,
     assertActive: () => void,
   ): Promise<void> {
+    await warming;
     await assertDestination(expected);
     if (
       !state ||
@@ -495,5 +519,5 @@ export function createPageSession(api: PageApi) {
     return taken;
   }
 
-  return {inspect, insert, selectLastInserted, takeTimings};
+  return {prefetch, inspect, insert, selectLastInserted, takeTimings};
 }
