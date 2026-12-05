@@ -9,16 +9,15 @@ The received URL is saved as a native external link inside the `.note` file. Whe
 
 ## Current status
 
-The published **0.5.0 beta** was physically tested on a Nomad and Android phone.
-The main branch now holds an **unpublished 0.8.0 candidate**. It combines the 0.6.0
-review fixes below with receiving every waiting link in one opening, the Obsidian
-companion plugin, the rename from LinkBridge to Inkhop, and a much faster receive.
-Pairing, author and title labels, single links and several queued links were used on
-a Pixel 11 Pro Fold and a Nomad in December 2026. The security and recovery checks in
-[docs/PUBLIC-BETA-CHECKLIST.md](docs/PUBLIC-BETA-CHECKLIST.md) are still open, so it
-is not published yet.
+The current release is the **0.8.0 public beta**, the first under the name Inkhop.
+It adds pairing and encryption, author and title labels, receiving every waiting
+link in one opening, the Obsidian companion plugin, and a much faster receive to the
+0.5.0 beta. Pairing, labels, single links and several queued links were used on a
+Pixel 11 Pro Fold and a Nomad in December 2026. Some security and recovery checks in
+[docs/PUBLIC-BETA-CHECKLIST.md](docs/PUBLIC-BETA-CHECKLIST.md) are still open; the
+[release notes](releases/0.8.0/RELEASE-NOTES.md) list what was and was not tested.
 
-Current candidate features:
+Features:
 
 - Android share target and one-shot BLE URL sender
 - durable phone outbox that survives app and Bluetooth interruptions
@@ -77,14 +76,14 @@ a 0.5.x peer; update both ends. Stored outbox items and completed receipts are p
 
 ## Installation
 
-Download the three files attached to the [0.5.0 public-beta release](https://github.com/adiuv0/Inkhop/releases/tag/v0.5.0), then follow [docs/INSTALL.md](docs/INSTALL.md) for the phone, Supernote, and Obsidian steps. The 0.5.0 files still use the project's earlier name, LinkBridge.
+Download the files attached to the [0.8.0 public-beta release](https://github.com/adiuv0/Inkhop/releases/tag/v0.8.0), then follow [docs/INSTALL.md](docs/INSTALL.md) for the phone, Supernote, and Obsidian steps. If you are coming from LinkBridge 0.5.0, read the upgrade notes in that release first.
 
 Do not distribute an Android debug APK. Public phone builds must be created with `apps/phone/Build-SignedRelease.ps1` and a long-lived release-signing key.
 
 ## Public-beta limitations
 
 - URLs are limited to 500 UTF-8 bytes.
-- Published 0.5.x lacks application-level authentication. The candidate adds pairing and encryption but still requires physical security/interoperability testing.
+- 0.8.0 adds the pairing and encryption that 0.5.x lacked. They have automated tests and were used on the test devices, but they have had no test against an unpaired device and no independent review.
 - The phone outbox holds up to 100 links and refuses new ones when full rather than dropping old ones. One opening of the Supernote action receives every waiting link, up to 25, using one secure session per link. That loop is covered by automated tests only and still needs a device check.
 - Placement uses native Android font measurement and padding, with a Unicode-safe shortened display label when needed. The Supernote renderer may differ; long/CJK/emoji labels still need physical checks.
 - Partner-app synchronization was not modified; Inkhop relies on the user's existing sync workflow.
