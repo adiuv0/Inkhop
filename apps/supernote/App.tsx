@@ -16,6 +16,9 @@ import {
   PointUtils,
 } from 'sn-plugin-lib';
 import {
+  addEmrExtremes,
+  emptyEmrExtremes,
+  emrExtremesToPage,
   pageBottomFromEmrMaxX,
   type PageRect,
   type PageSize,
@@ -271,20 +274,19 @@ async function getElementBounds(
   if (strokePoints) {
     try {
       const count = await strokePoints.size();
-      const converted: Point[] = [];
+      // The EMR-to-page mapping only scales, swaps and mirrors the axes, so
+      // the page bounds are those of the converted EMR extremes. Converting
+      // two corners instead of every point skips hundreds of validated
+      // conversions per stroke.
+      const extremes = emptyEmrExtremes();
       for (let index = 0; index < count; index += 512) {
         const points = await strokePoints.getRange(
           index,
           Math.min(512, count - index),
         );
-        for (const point of points) {
-          const convertedPoint = androidPoint(point, pageSize);
-          if (convertedPoint) {
-            converted.push(convertedPoint);
-          }
-        }
+        addEmrExtremes(extremes, points);
       }
-      const bounds = boundsFromPoints(converted);
+      const bounds = emrExtremesToPage(extremes, pageSize, androidPoint);
       if (bounds) {
         return bounds;
       }

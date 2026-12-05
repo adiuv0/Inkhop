@@ -35,6 +35,68 @@ export function pageBottomFromEmrMaxX(
   return point?.y ?? null;
 }
 
+export type EmrExtremes = {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+};
+
+export function emptyEmrExtremes(): EmrExtremes {
+  return {minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity};
+}
+
+export function addEmrExtremes(
+  extremes: EmrExtremes,
+  points: Array<{x?: number; y?: number}>,
+): void {
+  for (const {x, y} of points) {
+    if (
+      typeof x === 'number' &&
+      typeof y === 'number' &&
+      Number.isFinite(x) &&
+      Number.isFinite(y)
+    ) {
+      extremes.minX = Math.min(extremes.minX, x);
+      extremes.minY = Math.min(extremes.minY, y);
+      extremes.maxX = Math.max(extremes.maxX, x);
+      extremes.maxY = Math.max(extremes.maxY, y);
+    }
+  }
+}
+
+/**
+ * Page bounds of a stroke from its EMR extremes. The EMR-to-page mapping only
+ * scales, swaps and mirrors the axes, so converting two opposite corners gives
+ * the same bounds as converting every point, without hundreds of validated
+ * conversions per stroke.
+ */
+export function emrExtremesToPage(
+  extremes: EmrExtremes,
+  pageSize: PageSize,
+  toPagePoint: (point: PagePoint, size: PageSize) => PagePoint | null,
+): PageRect | null {
+  if (extremes.minX > extremes.maxX || extremes.minY > extremes.maxY) {
+    return null;
+  }
+  const corners = [
+    toPagePoint({x: extremes.minX, y: extremes.minY}, pageSize),
+    toPagePoint({x: extremes.maxX, y: extremes.maxY}, pageSize),
+  ];
+  if (corners.some(point => point === null)) {
+    return null;
+  }
+  const [a, b] = corners as PagePoint[];
+  const left = Math.min(a.x, b.x);
+  const top = Math.min(a.y, b.y);
+  return {
+    left,
+    top,
+    right: Math.max(left + 1, a.x, b.x),
+    bottom: Math.max(top + 1, a.y, b.y),
+  };
+}
+
 export function estimateLinkSize(
   url: string,
   pageSize: PageSize,

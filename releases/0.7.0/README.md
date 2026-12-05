@@ -133,7 +133,19 @@ Both apps change. Each still works with the other side's older version.
   next link for it. If the phone is still preparing the next link (for example
   looking up its title), it refuses the challenge read and the plugin asks again every
   150 ms until the receive times out.
-- `InkhopTiming` gains `prefetchMs`, and the Bluetooth marks gain `reused` or `fallback`.
+- **The gap search starts early too.** On a page written to the bottom, the plugin
+  starts reading exact stroke bounds for the rows the gap search will try first as
+  soon as the early page read is done, planning for the narrowest possible link. The
+  real search reuses those reads and still makes every placement decision; a stroke
+  is never read twice. In the measured run (`docs/PERFORMANCE-NOTES.md`) this search
+  took 4.2 s after Bluetooth had finished.
+- **Cheaper stroke bounds.** A stroke's bounds were found by converting every pen
+  point to page coordinates through the SDK, which validates its arguments on each
+  call. The mapping only scales, swaps and mirrors the axes, so the plugin now keeps
+  the pen-coordinate extremes and converts two corners. The result is identical,
+  which a test checks against converting every point.
+- `InkhopTiming` gains `prefetchMs` and `warmUpMs`, and the Bluetooth marks gain
+  `reused` or `fallback`.
 
 Unchanged: the journal, the save that must succeed, the readback of the inserted link
 and the encrypted, authenticated confirmation still gate every delete on the phone.

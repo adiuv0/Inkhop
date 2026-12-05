@@ -1,4 +1,7 @@
 import {
+  addEmrExtremes,
+  emptyEmrExtremes,
+  emrExtremesToPage,
   estimateLinkSize,
   findOpenPlacement,
   findOpenPlacementNearby,
@@ -128,7 +131,9 @@ describe('lazy link placement', () => {
     expect(result?.left).toBe(532);
     expect(clear(result as PageRect, [...lineRects, lastRect])).toBe(true);
     // Only the last line and the line that brushes the same band were read.
-    expect(lines.reduce((total, line) => total + line.reads, 0)).toBeLessThan(3);
+    expect(lines.reduce((total, line) => total + line.reads, 0)).toBeLessThan(
+      3,
+    );
     expect(lastLine.reads).toBe(1);
   });
 
@@ -153,7 +158,9 @@ describe('lazy link placement', () => {
     expect(unknown.reads).toBe(1);
     expect(result).not.toBeNull();
     expect(
-      clear(result as PageRect, [{left: 90, top: 560, right: 1320, bottom: 700}]),
+      clear(result as PageRect, [
+        {left: 90, top: 560, right: 1320, bottom: 700},
+      ]),
     ).toBe(true);
   });
 
@@ -163,5 +170,42 @@ describe('lazy link placement', () => {
       findOpenPlacementNearby(page, size, [wall], 600),
     ).resolves.toBeNull();
     expect(wall.reads).toBe(1);
+  });
+});
+
+describe('stroke bounds from EMR extremes', () => {
+  // The SDK's EMR-to-Android mapping for a 1404 x 1872 portrait page, with
+  // the rounding the plugin applies first.
+  const emrPage = {width: 1404, height: 1872};
+  const toPage = (point: {x: number; y: number}) => {
+    const x = Math.round(point.x);
+    const y = Math.round(point.y);
+    return {
+      x: emrPage.width - 1 - y / (11864 / (emrPage.width - 1)),
+      y: x / (15819 / (emrPage.height - 1)),
+    };
+  };
+
+  it('matches converting every point', () => {
+    const points = Array.from({length: 300}, (_, index) => ({
+      x: 4000 + 3000 * Math.sin(index / 7) + index * 0.37,
+      y: 6000 + 2500 * Math.cos(index / 11) - index * 0.21,
+    }));
+    const extremes = emptyEmrExtremes();
+    addEmrExtremes(extremes, points.slice(0, 120));
+    addEmrExtremes(extremes, [...points.slice(120), {x: NaN, y: 1}, {}]);
+    const converted = points.map(toPage);
+    const left = Math.min(...converted.map(point => point.x));
+    const top = Math.min(...converted.map(point => point.y));
+    expect(emrExtremesToPage(extremes, emrPage, toPage)).toEqual({
+      left,
+      top,
+      right: Math.max(left + 1, ...converted.map(point => point.x)),
+      bottom: Math.max(top + 1, ...converted.map(point => point.y)),
+    });
+  });
+
+  it('has no bounds without points', () => {
+    expect(emrExtremesToPage(emptyEmrExtremes(), emrPage, toPage)).toBeNull();
   });
 });

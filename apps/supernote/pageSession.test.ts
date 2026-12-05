@@ -428,4 +428,45 @@ describe('page session', () => {
     expect(h.calls.exactBounds).toBe(2);
     expect(h.session.takeTimings()).toMatchObject({placement: 'gap'});
   });
+
+  it('reads the gap rows early and never reads a stroke twice', async () => {
+    const full = () => [
+      ...Array.from({length: 280}, (_, index) =>
+        stroke(index, {
+          left: 100 + (index % 10) * 120,
+          top: 150 + Math.floor(index / 10) * 52,
+          right: 100 + (index % 10) * 120 + 100,
+          bottom: 150 + Math.floor(index / 10) * 52 + 40,
+        }),
+      ),
+      stroke(300, {left: 100, top: 1650, right: 200, bottom: 1700}),
+      stroke(301, {left: 220, top: 1650, right: 320, bottom: 1700}),
+    ];
+    const h = harness(full());
+    const item = linkItem('a');
+
+    await h.session.prefetch();
+    // Let the warm-up run, as it would while Bluetooth connects.
+    for (let tick = 0; tick < 20; tick += 1) {
+      await Promise.resolve();
+    }
+    expect(h.calls.exactBounds).toBe(2);
+    await expect(h.deliver(item)).resolves.toEqual({inserted: true});
+
+    // Same spot as without the warm-up, and no extra stroke reads.
+    const placed = linksTo(h.saved, item.url)[0].link;
+    expect(placed?.X).toBe(332);
+    expect(placed?.Y).toBe(1684);
+    expect(h.calls.exactBounds).toBe(2);
+    expect(h.calls.readElements).toBe(1);
+  });
+
+  it('does not warm up when the link fits under the writing', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+    await h.session.prefetch();
+    for (let tick = 0; tick < 20; tick += 1) {
+      await Promise.resolve();
+    }
+    expect(h.calls.exactBounds).toBe(0);
+  });
 });
