@@ -62,8 +62,51 @@ candidate search that grew with the cube of the element count. Those figures are
 reconstructed from partial logs, because the log daemon prunes the plugin host's
 output after the fact. See `releases/0.7.0/README.md` for the list of changes.
 
+## Two measured receives with 0.7.2 (phone and plugin)
+
+Both are single links received on 2026-12-05, each on a different page. Three
+queued links have not been timed yet, so the kept connection is still unmeasured
+on the devices.
+
+An empty page:
+
+```json
+{"link":1,"receiveMs":3799,"bluetooth":{"received":3772,"authenticated":3635,"mtu":3505,"found":124,"services":3547,"connected":628},"deliverMs":508,"ackMs":33,"readPageMs":44,"elements":0,"prefetchMs":97,"checkMs":14,"baseline":"kept","placement":"below","insertMs":102,"saveMs":202,"confirmMs":49,"confirm":"element"}
+```
+
+A page with 377 elements, written to the bottom:
+
+```json
+{"link":1,"receiveMs":4562,"bluetooth":{"received":4546,"authenticated":4440,"mtu":4328,"found":46,"services":4367,"connected":1271},"deliverMs":1132,"ackMs":50,"readPageMs":1710,"elements":377,"prefetchMs":1741,"warmUpMs":1001,"checkMs":285,"baseline":"kept","placement":"gap","placementMs":60,"insertMs":125,"saveMs":246,"confirmMs":245,"confirm":"element"}
+```
+
+| | Empty page | 377 elements, full |
+| --- | --- | --- |
+| Bluetooth until the link is received | 3.8 s | 4.6 s |
+| of which connected until the MTU answer | 2.9 s | 3.1 s |
+| Page read during the Bluetooth wait | 0.1 s | 1.7 s |
+| Gap warm-up during the Bluetooth wait | none needed | 1.0 s |
+| Page work after the link arrives | 0.5 s | 1.1 s |
+| Total | 4.3 s | 5.7 s |
+
+What the two runs show:
+
+- The early page read and the gap warm-up both finished inside the Bluetooth wait.
+  On the full page the gap search then took 60 ms, against 4.2 s in the 0.7.1 run.
+- The cheap readback and the "page unchanged" check worked on the device in both
+  runs (`confirm: element`, `baseline: kept`).
+- Bluetooth is now about four fifths of a receive, and the automatic discovery of
+  the phone's attribute database is about 3 seconds of it. On the full page the
+  connection itself also took 1.2 s.
+- The 0.7.1 run above was on a denser page (618 elements), so the totals are not a
+  like-for-like comparison. Its page read was 2.7 s, which would still fit inside
+  the Bluetooth wait.
+
 ## What is still slow, largest first
 
+Status after 0.7.2: items 1 and 3 below now run during the Bluetooth wait, as
+measured above. For a single link, item 2 is what remains, and nothing else on the
+list can save more than a few hundred milliseconds.
 1. **Gap search on a full page (4.2 s).** Ideas, cheapest first:
    - Warm the exact-bounds cache for the bottom rows while Bluetooth is still
      connecting. The link height is known in advance and the width has a known

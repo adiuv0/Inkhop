@@ -157,7 +157,11 @@ export function createPageSession(api: PageApi) {
     null;
   let lastInserted: {rect: PageRect; pageSize: PageSize} | null = null;
   let timings: Timings = {};
-  const exactBounds = new WeakMap<PageElement, PageRect>();
+  // Shared by the early warm-up and the real search, so no stroke is read twice.
+  const exactBounds = new WeakMap<PageElement, Promise<PageRect>>();
+  let warmUpStopped = false;
+  /** A page read started early; page work waits for it so reads never overlap. */
+  let warming: Promise<void> = Promise.resolve();
 
   async function timed<T>(name: string, work: () => Promise<T>): Promise<T> {
     const started = Date.now();
@@ -261,11 +265,102 @@ export function createPageSession(api: PageApi) {
     return newest ? api.staticBounds(newest, current.pageSize) : null;
   }
 
+  /**
+   * Saves and reads the current page ahead of time, so that the slow read can
+   * run while Bluetooth is still connecting. The first inspect() then only
+   * checks that nothing was added or removed since. Never rejects: a failed
+   * read leaves the normal full read to inspect().
+   */
+  function prefetch(): Promise<void> {
+    warming = timed('prefetchMs', async () => {
+      try {
+        const {filePath, page} = await api.currentDestination();
+        await api.saveNote();
+        await assertDestination({filePath, page});
+        state = await readWholePage(filePath, page);
+      } catch {
+        state = null;
+      }
+    });
+    // Not part of `warming`: delivery need not wait for it.
+    warming.then(warmUpPlacement).catch(() => undefined);
+    return warming;
+  }
+
+  /**
+   * On a page written to the bottom, starts reading exact stroke bounds for
+   * the rows the gap search will try first, while Bluetooth is still busy.
+   * It plans for the narrowest link, which every real link is at least as wide
+   * as, so the real search needs these rows too. It only fills the cache; the
+   * real search still makes every placement decision.
+   */
+  async function warmUpPlacement(): Promise<void> {
+    const current = state;
+    if (!current || warmUpStopped) {
+      return;
+    }
+    const {pageSize, elements} = current;
+    const area = getPagePlacementArea(pageSize);
+    // The height does not depend on the text.
+    const {height} = await api.measureLabel(
+      'Inkhop',
+      LINK_FONT_SIZE,
+      area.right - area.left,
+    );
+    const linkSize = {
+      width: Math.min(area.right - area.left, pageSize.width * 0.22),
+      height,
+    };
+    const plan = planPlacement(current, linkSize);
+    if (plan.fitsBelow || warmUpStopped) {
+      return;
+    }
+    await timed('warmUpMs', () =>
+      findOpenPlacementNearby(
+        pageSize,
+        linkSize,
+        elements.map((element, index) => ({
+          quickBottom: plan.quickBottoms[index],
+          bounds: () =>
+            warmUpStopped
+              ? Promise.reject(new Error('Warm-up stopped.'))
+              : exactElementBounds(element, pageSize),
+        })),
+        plan.preferredTop,
+      ),
+    );
+  }
+
+  /** Where a link of this size goes when the page has room under the writing. */
+  function planPlacement(current: PageState, linkSize: LinkSize) {
+    const {pageSize, elements} = current;
+    const placementArea = getPagePlacementArea(pageSize);
+    const quickBottoms = elements.map(element =>
+      api.quickBottom(element, pageSize),
+    );
+    const allElementsMeasured = quickBottoms.every(
+      (bottom): bottom is number => bottom !== null,
+    );
+    const occupiedBottom = quickBottoms.reduce<number>(
+      (lowest, bottom) => (bottom !== null && bottom > lowest ? bottom : lowest),
+      0,
+    );
+    const preferredTop = Math.max(placementArea.top, occupiedBottom + 18);
+    return {
+      quickBottoms,
+      preferredTop,
+      fitsBelow:
+        allElementsMeasured &&
+        preferredTop + linkSize.height <= placementArea.bottom,
+    };
+  }
+
   /** Flushes the editor, verifies the destination, then reads stable link IDs. */
   async function inspect(
     item: LinkBridgeItem,
     expected?: DeliverySnapshot,
   ): Promise<DeliverySnapshot> {
+    await warming;
     const {filePath, page} = await api.currentDestination();
     const target = expected ?? {filePath, page, linkIds: []};
     if (filePath !== target.filePath || page !== target.page) {
@@ -361,16 +456,17 @@ export function createPageSession(api: PageApi) {
     };
   }
 
-  async function exactElementBounds(
+  function exactElementBounds(
     element: PageElement,
     pageSize: PageSize,
   ): Promise<PageRect> {
-    const known = exactBounds.get(element);
-    if (known) {
-      return known;
+    let bounds = exactBounds.get(element);
+    if (!bounds) {
+      bounds = api.exactBounds(element, pageSize);
+      exactBounds.set(element, bounds);
+      // A failed read is retried by whoever asks next.
+      bounds.catch(() => exactBounds.delete(element));
     }
-    const bounds = await api.exactBounds(element, pageSize);
-    exactBounds.set(element, bounds);
     return bounds;
   }
 
@@ -383,6 +479,7 @@ export function createPageSession(api: PageApi) {
     expected: DeliverySnapshot,
     assertActive: () => void,
   ): Promise<void> {
+    await warming;
     await assertDestination(expected);
     if (
       !state ||
@@ -407,41 +504,37 @@ export function createPageSession(api: PageApi) {
       ),
       height: measured.height,
     };
-    const quickBottoms = elements.map(element =>
-      api.quickBottom(element, pageSize),
+    const {quickBottoms, preferredTop, fitsBelow} = planPlacement(
+      state,
+      linkSize,
     );
-    const allElementsMeasured = quickBottoms.every(
-      (bottom): bottom is number => bottom !== null,
-    );
-    const occupiedBottom = quickBottoms.reduce<number>(
-      (lowest, bottom) => (bottom !== null && bottom > lowest ? bottom : lowest),
-      0,
-    );
-    const preferredTop = Math.max(placementArea.top, occupiedBottom + 18);
 
     let linkRect: PageRect | null = null;
-    if (
-      allElementsMeasured &&
-      preferredTop + linkSize.height <= placementArea.bottom
-    ) {
+    if (fitsBelow) {
       timings.placement = 'below';
       linkRect = makeRect(placementArea.left, preferredTop, linkSize);
     } else {
       // The page is written to the bottom. Look for the nearest gap, reading
-      // exact stroke bounds only where a candidate row needs them.
+      // exact stroke bounds only where a candidate row needs them. Bounds the
+      // early warm-up already read or is reading are reused.
       timings.placement = 'gap';
-      linkRect = await timed('placementMs', () =>
-        findOpenPlacementNearby(
-          pageSize,
-          linkSize,
-          elements.map((element, index) => ({
-            quickBottom: quickBottoms[index],
-            bounds: () => exactElementBounds(element, pageSize),
-          })),
-          preferredTop,
-        ),
-      );
+      try {
+        linkRect = await timed('placementMs', () =>
+          findOpenPlacementNearby(
+            pageSize,
+            linkSize,
+            elements.map((element, index) => ({
+              quickBottom: quickBottoms[index],
+              bounds: () => exactElementBounds(element, pageSize),
+            })),
+            preferredTop,
+          ),
+        );
+      } finally {
+        warmUpStopped = true;
+      }
     }
+    warmUpStopped = true;
 
     if (!linkRect) {
       throw new Error('No clear spot on this page is large enough for the link.');
@@ -495,5 +588,5 @@ export function createPageSession(api: PageApi) {
     return taken;
   }
 
-  return {inspect, insert, selectLastInserted, takeTimings};
+  return {prefetch, inspect, insert, selectLastInserted, takeTimings};
 }

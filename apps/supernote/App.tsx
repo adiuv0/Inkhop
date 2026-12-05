@@ -16,6 +16,9 @@ import {
   PointUtils,
 } from 'sn-plugin-lib';
 import {
+  addEmrExtremes,
+  emptyEmrExtremes,
+  emrExtremesToPage,
   pageBottomFromEmrMaxX,
   type PageRect,
   type PageSize,
@@ -36,7 +39,11 @@ import {
 import {apiResult as getApiResult, requireTrueResult} from './apiResult';
 
 type ProbeModule = {
-  receiveItem(timeoutMs: number): Promise<{
+  /** Reuses a connection kept by the last save, else scans after scanDelayMs. */
+  receiveItem(
+    timeoutMs: number,
+    scanDelayMs: number,
+  ): Promise<{
     version: number;
     id: string;
     url: string;
@@ -61,7 +68,8 @@ type ProbeModule = {
     fontSize: number,
     maxWidth: number,
   ): Promise<{label: string; width: number; height: number}>;
-  acknowledgeItem(itemId: string): Promise<boolean>;
+  /** keepOpen: more links follow, so keep the connection if the phone can. */
+  acknowledgeItem(itemId: string, keepOpen: boolean): Promise<boolean>;
   cancelReceive(): Promise<boolean>;
 };
 
@@ -69,15 +77,12 @@ const LinkBridgeProbe = NativeModules.LinkBridgeProbe as
   | ProbeModule
   | undefined;
 
-// After a save, the phone stops advertising the finished link and starts the
-// next one. Give it a moment so the scan finds the new item.
-const NEXT_ITEM_DELAY_MS = 600;
+// Phones from before 0.7.2 drop the connection after a save and advertise the
+// next link a moment later. Wait that long before scanning for it. A phone that
+// keeps the connection open serves the next link at once and skips this.
+const NEXT_ITEM_SCAN_DELAY_MS = 600;
 const NEXT_ITEM_TIMEOUT_MS = 10000;
 const MAX_ITEMS_PER_OPEN = 25;
-
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
 
 function formatError(error: unknown): string {
   if (error instanceof Error) {
@@ -269,20 +274,19 @@ async function getElementBounds(
   if (strokePoints) {
     try {
       const count = await strokePoints.size();
-      const converted: Point[] = [];
+      // The EMR-to-page mapping only scales, swaps and mirrors the axes, so
+      // the page bounds are those of the converted EMR extremes. Converting
+      // two corners instead of every point skips hundreds of validated
+      // conversions per stroke.
+      const extremes = emptyEmrExtremes();
       for (let index = 0; index < count; index += 512) {
         const points = await strokePoints.getRange(
           index,
           Math.min(512, count - index),
         );
-        for (const point of points) {
-          const convertedPoint = androidPoint(point, pageSize);
-          if (convertedPoint) {
-            converted.push(convertedPoint);
-          }
-        }
+        addEmrExtremes(extremes, points);
       }
-      const bounds = boundsFromPoints(converted);
+      const bounds = emrExtremesToPage(extremes, pageSize, androidPoint);
       if (bounds) {
         return bounds;
       }
@@ -409,6 +413,10 @@ function App(): React.JSX.Element {
         );
         return;
       }
+      // Save and read the destination page while Bluetooth finds the phone.
+      // On a dense page this read takes seconds, and the two do not depend on
+      // each other. Delivery still checks the page again before inserting.
+      pageSession.prefetch();
       // One opening receives every link waiting on the phone, one secure
       // session per link, until the phone reports none remaining.
       await drainQueue(
@@ -418,16 +426,17 @@ function App(): React.JSX.Element {
             setReceiveStatus(
               `Saved ${index}. Receiving the next link (${remaining} waiting)…`,
             );
-            await delay(NEXT_ITEM_DELAY_MS);
-            assertActive();
           }
           const receiveStarted = Date.now();
           const received = await LinkBridgeProbe.receiveItem(
             index === 0 ? 15000 : NEXT_ITEM_TIMEOUT_MS,
+            index === 0 ? 0 : NEXT_ITEM_SCAN_DELAY_MS,
           );
           const receiveMs = Date.now() - receiveStarted;
           sessionOpen = true;
           const item = normalizeLinkBridgeItem(received);
+          const moreWaiting =
+            typeof received.remaining === 'number' && received.remaining > 0;
           const deliverStarted = Date.now();
           let ackMs = 0;
           const delivery = await deliverLink(item, {
@@ -444,7 +453,10 @@ function App(): React.JSX.Element {
             acknowledge: async itemId => {
               const ackStarted = Date.now();
               try {
-                return await LinkBridgeProbe.acknowledgeItem(itemId);
+                return await LinkBridgeProbe.acknowledgeItem(
+                  itemId,
+                  moreWaiting && index + 1 < MAX_ITEMS_PER_OPEN,
+                );
               } finally {
                 ackMs = Date.now() - ackStarted;
               }
@@ -472,6 +484,8 @@ function App(): React.JSX.Element {
         MAX_ITEMS_PER_OPEN,
         progress,
       );
+      // Drop a connection kept open for a link that did not come.
+      await LinkBridgeProbe.cancelReceive().catch(() => undefined);
       // Select the last link once everything is saved, so it can be moved.
       await pageSession.selectLastInserted();
       setResultTitle('Saved');

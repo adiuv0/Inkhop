@@ -108,3 +108,45 @@ Recovery is unchanged: the journal, the save that must succeed, and the readback
 from the note file all still gate the confirmation, and an interrupted delivery is
 still resolved from a full page read. 42 Jest tests pass, including a simulated
 note page for the new page handling. Not yet timed on a device.
+
+## Phone app and plugin 0.7.2: faster receiving
+
+Both apps change. Each still works with the other side's older version.
+
+- **The page is read while Bluetooth connects.** The plugin starts saving and reading
+  the destination page as soon as it opens, in parallel with finding and connecting
+  to the phone. Before, the two ran one after the other, so on a dense page the
+  roughly three-second page read was added to the three to four seconds of Bluetooth.
+  When the link arrives, the plugin checks that the page has not changed since the
+  early read (a cheap element-number check) and reads it again in full if it has.
+- **One connection for all queued links.** After a confirmed save, a 0.7.2 phone keeps
+  the Bluetooth connection open, moves to the next waiting link, and serves it to a
+  fresh authenticated handshake on the same connection. The plugin keeps the
+  connection only when more links are waiting and the phone's encrypted metadata says
+  it supports this (`"keep":1`). This skips the 600 ms pause, the scan, the connect,
+  the MTU exchange and service discovery for every link after the first. Each link
+  still gets its own handshake keys, so one link's keys cannot confirm another.
+- **Fallbacks.** If the kept connection drops or fails before a link arrives, the
+  plugin disconnects and scans for the phone within the same receive. An older phone
+  closes the connection after each link, which triggers exactly this. An older plugin
+  disconnects after each link and scans again; the 0.7.2 phone keeps advertising the
+  next link for it. If the phone is still preparing the next link (for example
+  looking up its title), it refuses the challenge read and the plugin asks again every
+  150 ms until the receive times out.
+- **The gap search starts early too.** On a page written to the bottom, the plugin
+  starts reading exact stroke bounds for the rows the gap search will try first as
+  soon as the early page read is done, planning for the narrowest possible link. The
+  real search reuses those reads and still makes every placement decision; a stroke
+  is never read twice. In the measured run (`docs/PERFORMANCE-NOTES.md`) this search
+  took 4.2 s after Bluetooth had finished.
+- **Cheaper stroke bounds.** A stroke's bounds were found by converting every pen
+  point to page coordinates through the SDK, which validates its arguments on each
+  call. The mapping only scales, swaps and mirrors the axes, so the plugin now keeps
+  the pen-coordinate extremes and converts two corners. The result is identical,
+  which a test checks against converting every point.
+- `InkhopTiming` gains `prefetchMs` and `warmUpMs`, and the Bluetooth marks gain
+  `reused` or `fallback`.
+
+Unchanged: the journal, the save that must succeed, the readback of the inserted link
+and the encrypted, authenticated confirmation still gate every delete on the phone.
+Not yet timed on a device.

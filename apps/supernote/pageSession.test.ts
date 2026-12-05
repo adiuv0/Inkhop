@@ -238,6 +238,66 @@ describe('page session', () => {
     ]);
   });
 
+  it('uses a page read made before the link arrived', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+
+    await h.session.prefetch();
+    await expect(h.deliver(linkItem('a'))).resolves.toEqual({inserted: true});
+
+    expect(h.calls.readElements).toBe(1);
+    expect(h.calls.saveNote).toBe(2);
+    expect(linksTo(h.saved, 'https://example.com/a')[0].link?.Y).toBe(418);
+    expect(h.session.takeTimings()).toMatchObject({
+      baseline: 'kept',
+      confirm: 'element',
+    });
+  });
+
+  it('lets delivery wait for a page read that is still running', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const readElements = h.api.readElements;
+    h.api.readElements = async (filePath, page) => {
+      await gate;
+      return readElements(filePath, page);
+    };
+
+    h.session.prefetch();
+    const delivery = h.deliver(linkItem('a'));
+    await Promise.resolve();
+    release();
+
+    await expect(delivery).resolves.toEqual({inserted: true});
+    expect(h.calls.readElements).toBe(1);
+    expect(linksTo(h.saved, 'https://example.com/a')).toHaveLength(1);
+  });
+
+  it('rereads the page if it changed after the early read', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+    await h.session.prefetch();
+    h.saved.push(stroke(50, {left: 100, top: 700, right: 900, bottom: 800}));
+
+    await h.deliver(linkItem('a'));
+
+    expect(h.calls.readElements).toBe(2);
+    expect(linksTo(h.saved, 'https://example.com/a')[0].link?.Y).toBe(818);
+  });
+
+  it('falls back to the normal read when the early read fails', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})], {
+      failSaveAt: 1,
+    });
+
+    await expect(h.session.prefetch()).resolves.toBeUndefined();
+    await expect(h.deliver(linkItem('a'))).resolves.toEqual({inserted: true});
+
+    expect(h.calls.readElements).toBe(1);
+    expect(linksTo(h.saved, 'https://example.com/a')).toHaveLength(1);
+  });
+
   it('rereads the page if it changed between links', async () => {
     const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
     await h.deliver(linkItem('a'));
@@ -367,5 +427,46 @@ describe('page session', () => {
     // Only the two strokes of the last line had to be read exactly.
     expect(h.calls.exactBounds).toBe(2);
     expect(h.session.takeTimings()).toMatchObject({placement: 'gap'});
+  });
+
+  it('reads the gap rows early and never reads a stroke twice', async () => {
+    const full = () => [
+      ...Array.from({length: 280}, (_, index) =>
+        stroke(index, {
+          left: 100 + (index % 10) * 120,
+          top: 150 + Math.floor(index / 10) * 52,
+          right: 100 + (index % 10) * 120 + 100,
+          bottom: 150 + Math.floor(index / 10) * 52 + 40,
+        }),
+      ),
+      stroke(300, {left: 100, top: 1650, right: 200, bottom: 1700}),
+      stroke(301, {left: 220, top: 1650, right: 320, bottom: 1700}),
+    ];
+    const h = harness(full());
+    const item = linkItem('a');
+
+    await h.session.prefetch();
+    // Let the warm-up run, as it would while Bluetooth connects.
+    for (let tick = 0; tick < 20; tick += 1) {
+      await Promise.resolve();
+    }
+    expect(h.calls.exactBounds).toBe(2);
+    await expect(h.deliver(item)).resolves.toEqual({inserted: true});
+
+    // Same spot as without the warm-up, and no extra stroke reads.
+    const placed = linksTo(h.saved, item.url)[0].link;
+    expect(placed?.X).toBe(332);
+    expect(placed?.Y).toBe(1684);
+    expect(h.calls.exactBounds).toBe(2);
+    expect(h.calls.readElements).toBe(1);
+  });
+
+  it('does not warm up when the link fits under the writing', async () => {
+    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+    await h.session.prefetch();
+    for (let tick = 0; tick < 20; tick += 1) {
+      await Promise.resolve();
+    }
+    expect(h.calls.exactBounds).toBe(0);
   });
 });

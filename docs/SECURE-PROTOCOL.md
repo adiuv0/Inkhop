@@ -52,6 +52,13 @@ followed by one of these direction-specific purposes:
 - `phone/metadata`: JSON `{v:2,id,title,createdAt,remaining}`; title truncated at Unicode boundaries if needed.
   `remaining` (0.7.0 and later, optional) is how many more links the phone still holds. The
   receiver uses it to start another session for the next link; a missing value means none.
+  `keep` (0.7.2 and later, optional) set to 1 means the phone keeps the connection open
+  after a valid ACK, moves to its next link, and answers a new CHALLENGE read on the same
+  connection with a fresh handshake. Until that link is ready it answers CHALLENGE with
+  an error, and the receiver retries. The receiver keeps the connection only if `keep` is
+  1 and `remaining` is above zero; otherwise, or if the kept connection fails before a link
+  arrives, it disconnects and scans as before. Every link still uses its own handshake,
+  nonces and keys.
 - `phone/url-0`, `phone/url-1`: first 250 and remaining UTF-8 bytes of the exact URL,
   respectively. Join bytes before decoding. Total URL limit remains 500 bytes.
 - `supernote/ack`: JSON `{v:2,id,status:"saved"}`.
