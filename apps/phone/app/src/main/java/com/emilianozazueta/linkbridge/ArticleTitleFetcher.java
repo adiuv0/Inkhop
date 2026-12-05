@@ -36,7 +36,7 @@ final class ArticleTitleFetcher {
 
     static Page loadPage(String url, int timeout) throws IOException {
         Connection.Response response = Jsoup.connect(url)
-            .userAgent("Mozilla/5.0 (compatible; Inkhop/0.7.0; article-metadata lookup)")
+            .userAgent("Mozilla/5.0 (compatible; Inkhop/0.8.0; article-metadata lookup)")
             .header("Accept", "text/html,application/xhtml+xml")
             .timeout(timeout).maxBodySize(MAX_BODY_BYTES)
             .followRedirects(false).ignoreHttpErrors(true).execute();

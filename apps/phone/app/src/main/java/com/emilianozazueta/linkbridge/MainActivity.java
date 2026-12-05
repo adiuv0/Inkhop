@@ -12,6 +12,8 @@ import android.bluetooth.BluetoothGattServerCallback;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
+import android.bluetooth.BluetoothServerSocket;
+import android.bluetooth.BluetoothSocket;
 import android.bluetooth.le.AdvertiseCallback;
 import android.bluetooth.le.AdvertiseData;
 import android.bluetooth.le.AdvertiseSettings;
@@ -22,6 +24,7 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelUuid;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -43,6 +46,7 @@ import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import com.linkbridge.protocol.SecureChannel;
+import com.linkbridge.protocol.StreamFrames;
 import com.linkbridge.storage.PairingStore;
 
 public final class MainActivity extends Activity {
@@ -78,6 +82,14 @@ public final class MainActivity extends Activity {
     // Set while the next queued link is being prepared on a transport that is
     // still open, so a connected Supernote can read it without reconnecting.
     private boolean continueOnOpenTransport;
+    // A direct L2CAP channel beside the GATT service. Receivers that know it skip
+    // the seconds a GATT client spends discovering this phone's attribute database.
+    private BluetoothServerSocket streamServer;
+    private int streamPsm;
+    private final java.util.Set<BluetoothSocket> streamSockets = new java.util.HashSet<>();
+    private static final byte[] STREAM_STOP = new byte[0];
+    private static final byte[] STREAM_WAIT = new byte[0];
+    private static final int STREAM_ACK_REJECTED = 0, STREAM_ACK_DONE = 1, STREAM_ACK_MORE = 2;
 
     private static final class PeerSession {
         final SecureChannel.Handshake handshake = new SecureChannel.Handshake();
@@ -419,6 +431,7 @@ public final class MainActivity extends Activity {
             status.setText("Could not start Bluetooth. The link remains in the outbox.");
             return;
         }
+        startStreamServer(transportGeneration);
 
         BluetoothGattService service = new BluetoothGattService(
             SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY);
@@ -472,8 +485,10 @@ public final class MainActivity extends Activity {
             .build();
         advertiseCallback = createAdvertiseCallback(generation, optional);
         try {
+            byte[] hint = SecureChannel.pairingId(pairingSecret);
             AdvertiseData scanResponse = new AdvertiseData.Builder()
-                .addServiceData(new ParcelUuid(SERVICE_UUID), SecureChannel.pairingId(pairingSecret)).build();
+                .addServiceData(new ParcelUuid(SERVICE_UUID),
+                    streamPsm > 0 ? StreamFrames.serviceData(hint, streamPsm) : hint).build();
             advertiser.startAdvertising(settings, data, scanResponse, advertiseCallback);
         } catch (SecurityException error) {
             if (!optional) stopSending("Bluetooth permission is unavailable. The link remains queued.");
@@ -611,29 +626,11 @@ public final class MainActivity extends Activity {
                     PeerSession peer = null;
                     try { peer = peers.get(device.getAddress()); } catch (SecurityException ignored) { }
                     if (item != null && peer != null && SecureChannel.AUTH.equals(characteristic.getUuid()) && !preparedWrite && offset == 0) {
-                        try {
-                            peer.channel = peer.handshake.accept(pairingSecret, value);
-                            peer.records.put(METADATA_UUID, peer.channel.seal("phone/metadata", item.metadataJson(Math.max(0, outbox.count() - 1)).getBytes(StandardCharsets.UTF_8)));
-                            byte[] url = item.url.getBytes(StandardCharsets.UTF_8);
-                            int split = Math.min(250, url.length);
-                            peer.records.put(URL_UUID, peer.channel.seal("phone/url-0", Arrays.copyOfRange(url, 0, split)));
-                            peer.records.put(SecureChannel.URL_LAST, peer.channel.seal("phone/url-1", Arrays.copyOfRange(url, split, url.length)));
-                            result = BluetoothGatt.GATT_SUCCESS;
-                        } catch (Exception error) {
-                            peer.channel = null;
-                            peer.records.clear();
-                        }
+                        if (authenticatePeer(item, peer, value)) result = BluetoothGatt.GATT_SUCCESS;
                     } else if (item != null && peer != null && peer.channel != null && ACK_UUID.equals(characteristic.getUuid()) && !preparedWrite && offset == 0) {
-                        try {
-                            JSONObject ack = new JSONObject(new String(peer.channel.open("supernote/ack", value), StandardCharsets.UTF_8));
-                            boolean valid = ack.optInt("v", 0) == LinkItem.PROTOCOL_VERSION &&
-                                "saved".equals(ack.optString("status")) &&
-                                item.id.equals(ack.optString("id"));
-                            if (valid && outbox.remove(item.id)) {
-                                result = BluetoothGatt.GATT_SUCCESS;
-                                acknowledgedId = item.id;
-                            }
-                        } catch (Exception ignored) {
+                        if (acceptAck(item, peer, value)) {
+                            result = BluetoothGatt.GATT_SUCCESS;
+                            acknowledgedId = item.id;
                         }
                     } else if (!ACK_UUID.equals(characteristic.getUuid())) {
                         result = BluetoothGatt.GATT_REQUEST_NOT_SUPPORTED;
@@ -643,23 +640,205 @@ public final class MainActivity extends Activity {
                         sendGattResponse(device, requestId, result, offset, null);
                     }
                     if (result == BluetoothGatt.GATT_SUCCESS && acknowledgedId != null) {
-                        LinkItem next = outbox.latest();
-                        if (next != null) {
-                            // Keep this connection open. The receiver starts a fresh secure
-                            // session for the next link on it instead of reconnecting.
-                            continueWithNext(next, device.getAddress());
-                        } else {
-                            // Stop advertising at once so the Supernote cannot reconnect to
-                            // this finished item.
-                            stopAdvertising();
-                            status.postDelayed(() -> {
-                                if (generation == transportGeneration) finishAcknowledgedItem();
-                            }, 250);
-                        }
+                        afterAcknowledged(generation, device.getAddress());
                     }
                 });
             }
         };
+    }
+
+    /** Unlocks the sealed records for a peer that proves it has the pairing secret. */
+    private boolean authenticatePeer(LinkItem item, PeerSession peer, byte[] request) {
+        try {
+            peer.channel = peer.handshake.accept(pairingSecret, request);
+            peer.records.put(METADATA_UUID, peer.channel.seal("phone/metadata", item.metadataJson(Math.max(0, outbox.count() - 1)).getBytes(StandardCharsets.UTF_8)));
+            byte[] url = item.url.getBytes(StandardCharsets.UTF_8);
+            int split = Math.min(250, url.length);
+            peer.records.put(URL_UUID, peer.channel.seal("phone/url-0", Arrays.copyOfRange(url, 0, split)));
+            peer.records.put(SecureChannel.URL_LAST, peer.channel.seal("phone/url-1", Arrays.copyOfRange(url, split, url.length)));
+            return true;
+        } catch (Exception error) {
+            peer.channel = null;
+            peer.records.clear();
+            return false;
+        }
+    }
+
+    /** True once a valid sealed confirmation for this link has removed it from the outbox. */
+    private boolean acceptAck(LinkItem item, PeerSession peer, byte[] value) {
+        try {
+            JSONObject ack = new JSONObject(new String(peer.channel.open("supernote/ack", value), StandardCharsets.UTF_8));
+            boolean valid = ack.optInt("v", 0) == LinkItem.PROTOCOL_VERSION &&
+                "saved".equals(ack.optString("status")) &&
+                item.id.equals(ack.optString("id"));
+            return valid && outbox.remove(item.id);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void afterAcknowledged(long generation, String peerKey) {
+        LinkItem next = outbox.latest();
+        if (next != null) {
+            // Keep this connection open. The receiver starts a fresh secure
+            // session for the next link on it instead of reconnecting.
+            continueWithNext(next, peerKey);
+        } else {
+            // Stop advertising at once so the Supernote cannot reconnect to
+            // this finished item.
+            stopAdvertising();
+            status.postDelayed(() -> {
+                if (generation == transportGeneration) finishAcknowledgedItem();
+            }, 250);
+        }
+    }
+
+    @android.annotation.SuppressLint("MissingPermission") // Bluetooth permission was checked by the caller.
+    private void startStreamServer(long generation) {
+        streamPsm = 0;
+        if (Build.VERSION.SDK_INT < 29 || adapter == null) return;
+        try {
+            BluetoothServerSocket server = adapter.listenUsingInsecureL2capChannel();
+            streamServer = server;
+            streamPsm = server.getPsm();
+            Thread thread = new Thread(() -> acceptStreams(server, generation), "inkhop-l2cap-accept");
+            thread.setDaemon(true);
+            thread.start();
+        } catch (Exception | LinkageError error) {
+            // Not every phone offers the channel. The GATT service works without it.
+            closeQuietly(streamServer);
+            streamServer = null;
+            streamPsm = 0;
+        }
+    }
+
+    private void acceptStreams(BluetoothServerSocket server, long generation) {
+        while (true) {
+            BluetoothSocket socket;
+            try {
+                socket = server.accept();
+            } catch (Exception closed) {
+                return;
+            }
+            boolean admitted = onMain(() -> {
+                if (generation != transportGeneration || streamSockets.size() >= 4) return false;
+                streamSockets.add(socket);
+                return true;
+            }, false);
+            if (!admitted) {
+                closeQuietly(socket);
+                continue;
+            }
+            Thread thread = new Thread(() -> serveStream(socket, generation), "inkhop-l2cap-peer");
+            thread.setDaemon(true);
+            thread.start();
+        }
+    }
+
+    /** Runs the same exchange as the GATT service for one connected stream peer. */
+    private void serveStream(BluetoothSocket socket, long generation) {
+        String key = "stream:" + System.identityHashCode(socket);
+        try {
+            java.io.InputStream in = socket.getInputStream();
+            java.io.OutputStream out = socket.getOutputStream();
+            long waitingSince = SystemClock.elapsedRealtime();
+            while (true) {
+                byte[] challenge = onMain(() -> streamChallenge(key, generation, socket), STREAM_STOP);
+                if (challenge == STREAM_STOP) return;
+                if (challenge == STREAM_WAIT) {
+                    // The next link is still being prepared, for example its title lookup.
+                    if (SystemClock.elapsedRealtime() - waitingSince > 60000) return;
+                    Thread.sleep(100);
+                    continue;
+                }
+                StreamFrames.write(out, StreamFrames.CHALLENGE, challenge);
+                StreamFrames.Frame auth = StreamFrames.read(in);
+                if (auth.type != StreamFrames.AUTH) return;
+                byte[][] records = onMain(() -> streamRecords(key, generation, auth.payload), null);
+                if (records == null) return;
+                StreamFrames.write(out, StreamFrames.METADATA, records[0]);
+                StreamFrames.write(out, StreamFrames.URL_FIRST, records[1]);
+                StreamFrames.write(out, StreamFrames.URL_LAST, records[2]);
+                StreamFrames.Frame ack = StreamFrames.read(in);
+                if (ack.type != StreamFrames.ACK) return;
+                int result = onMain(() -> streamAck(key, generation, ack.payload), STREAM_ACK_REJECTED);
+                StreamFrames.write(out, StreamFrames.ACK_RESULT, new byte[]{(byte) (result == STREAM_ACK_REJECTED ? 0 : 1)});
+                if (result != STREAM_ACK_MORE) {
+                    // Let the receiver read the result and hang up first.
+                    try { in.read(); } catch (java.io.IOException ignored) { }
+                    return;
+                }
+                waitingSince = SystemClock.elapsedRealtime();
+            }
+        } catch (Exception ended) {
+            // A disconnect or a stop ends this peer. The link stays queued unless it was confirmed.
+        } finally {
+            closeQuietly(socket);
+            onMain(() -> {
+                streamSockets.remove(socket);
+                if (generation == transportGeneration) peers.remove(key);
+                return true;
+            }, false);
+        }
+    }
+
+    /** A fresh challenge for a stream peer, once a link is ready to be sent. */
+    private byte[] streamChallenge(String key, long generation, BluetoothSocket socket) {
+        if (generation != transportGeneration) return STREAM_STOP;
+        if (activeItem == null) return STREAM_WAIT;
+        if (!peers.containsKey(key) && peers.size() >= 4) return STREAM_STOP;
+        PeerSession peer = new PeerSession();
+        peers.put(key, peer);
+        status.postDelayed(() -> {
+            if (generation == transportGeneration && peers.get(key) == peer) {
+                peers.remove(key);
+                closeQuietly(socket);
+            }
+        }, 60000);
+        status.setText("Checking the paired Supernote…");
+        return peer.handshake.challengeBytes();
+    }
+
+    /** The sealed metadata and URL records, or null when the proof is wrong. */
+    private byte[][] streamRecords(String key, long generation, byte[] request) {
+        if (generation != transportGeneration) return null;
+        LinkItem item = activeItem;
+        PeerSession peer = peers.get(key);
+        if (item == null || peer == null || !authenticatePeer(item, peer, request)) return null;
+        status.setText("Sending securely. Waiting for the note to save…");
+        return new byte[][]{
+            peer.records.get(METADATA_UUID), peer.records.get(URL_UUID), peer.records.get(SecureChannel.URL_LAST)};
+    }
+
+    private int streamAck(String key, long generation, byte[] value) {
+        if (generation != transportGeneration) return STREAM_ACK_REJECTED;
+        LinkItem item = activeItem;
+        PeerSession peer = peers.get(key);
+        if (item == null || peer == null || peer.channel == null || !acceptAck(item, peer, value)) {
+            return STREAM_ACK_REJECTED;
+        }
+        boolean more = outbox.latest() != null;
+        afterAcknowledged(generation, key);
+        return more ? STREAM_ACK_MORE : STREAM_ACK_DONE;
+    }
+
+    /** Runs work on the main thread, where all transport state lives, and waits for it. */
+    private <T> T onMain(java.util.concurrent.Callable<T> work, T fallback) {
+        java.util.concurrent.FutureTask<T> task = new java.util.concurrent.FutureTask<>(work);
+        runOnUiThread(task);
+        try {
+            return task.get(5, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception error) {
+            return fallback;
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable resource) {
+        if (resource == null) return;
+        try {
+            resource.close();
+        } catch (Exception ignored) {
+        }
     }
 
     private void finishAcknowledgedItem() {
@@ -760,6 +939,11 @@ public final class MainActivity extends Activity {
         continueOnOpenTransport = false;
         peers.clear();
         stopAdvertising();
+        closeQuietly(streamServer);
+        streamServer = null;
+        streamPsm = 0;
+        for (BluetoothSocket socket : streamSockets) closeQuietly(socket);
+        streamSockets.clear();
         if (gattServer != null) {
             try {
                 gattServer.close();

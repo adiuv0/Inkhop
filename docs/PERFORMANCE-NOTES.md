@@ -102,11 +102,52 @@ What the two runs show:
   like-for-like comparison. Its page read was 2.7 s, which would still fit inside
   the Bluetooth wait.
 
+## Measured receives with 0.8.0 (direct L2CAP channel)
+
+Recorded on 2026-12-05 with phone and plugin 0.8.0. The channel opened on the Nomad
+every time, and no receive fell back to GATT.
+
+A single link on a page with one element:
+
+```json
+{"link":1,"receiveMs":1556,"bluetooth":{"received":1534,"authenticated":1391,"connected":1291,"l2cap":349,"found":340},"deliverMs":532,"ackMs":99,"readPageMs":57,"elements":1,"prefetchMs":109,"warmUpMs":24,"checkMs":17,"baseline":"kept","placement":"gap","placementMs":1,"insertMs":96,"saveMs":177,"confirmMs":63,"confirm":"element"}
+```
+
+Three queued links, received in one opening on a page with 275 elements that was
+written to the bottom:
+
+```json
+{"link":1,"receiveMs":1094,"bluetooth":{"received":1068,"authenticated":1065,"connected":966,"l2cap":150,"found":145},"deliverMs":1845,"ackMs":89,"readPageMs":1262,"elements":275,"prefetchMs":1310,"warmUpMs":720,"checkMs":552,"baseline":"kept","placement":"gap","placementMs":41,"insertMs":110,"saveMs":228,"confirmMs":208,"confirm":"element"}
+{"link":2,"receiveMs":145,"bluetooth":{"received":142,"l2cap":0,"authenticated":94,"reused":0},"deliverMs":831,"ackMs":138,"checkMs":22,"baseline":"kept","placement":"gap","placementMs":41,"insertMs":116,"saveMs":237,"confirmMs":162,"confirm":"element"}
+{"link":3,"receiveMs":221,"bluetooth":{"received":218,"l2cap":0,"authenticated":121,"reused":0},"deliverMs":824,"ackMs":56,"checkMs":15,"baseline":"kept","placement":"gap","placementMs":52,"insertMs":116,"saveMs":245,"confirmMs":229,"confirm":"element"}
+```
+
+| | One element | 275 elements, first link | second link | third link |
+| --- | --- | --- | --- | --- |
+| Bluetooth until the link is received | 1.6 s | 1.1 s | 0.15 s | 0.22 s |
+| of which opening the channel | 0.94 s | 0.82 s | kept open | kept open |
+| Page work after the link arrives | 0.5 s | 1.8 s | 0.8 s | 0.8 s |
+| Total | 2.1 s | 2.9 s | 1.0 s | 1.0 s |
+
+What the runs show:
+
+- Receiving a link over the channel took 1.1 to 1.6 s, against 3.8 to 4.6 s over
+  GATT with 0.7.2. Opening the channel is most of that. The handshake and the three
+  records took 0.1 to 0.25 s.
+- The kept connection works on the devices, on the channel: the second and third
+  links arrived 0.15 and 0.22 s after they were asked for, and the three links were
+  saved in about five seconds in total.
+- The page is the limit again on a dense page. Bluetooth finished after 1.1 s, but
+  the early page read (1.3 s) and the gap warm-up (0.7 s) were still running, so
+  delivery of the first link waited for them. That is the 1.8 s.
+- Each further link costs about 0.8 s of page work: a save (0.24 s), the readback
+  (0.2 s), the insertion (0.12 s) and the confirmation.
 ## What is still slow, largest first
 
-Status after 0.7.2: items 1 and 3 below now run during the Bluetooth wait, as
-measured above. For a single link, item 2 is what remains, and nothing else on the
-list can save more than a few hundred milliseconds.
+Status after 0.8.0: the direct channel in item 2 is built and measured above, and it
+removed the discovery. Items 1 and 3 run during the Bluetooth wait since 0.7.2, but
+that wait is now shorter than the page read on a dense page, so the full page read
+(item 3) is the largest remaining cost for the first link.
 1. **Gap search on a full page (4.2 s).** Ideas, cheapest first:
    - Warm the exact-bounds cache for the bottom rows while Bluetooth is still
      connecting. The link height is known in advance and the width has a known

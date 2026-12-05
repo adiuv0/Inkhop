@@ -69,6 +69,51 @@ or directions. No URL is released or acknowledged using a v1/plaintext fallback.
 The receiver requests MTU 517, requires at least 128, and bounds writes by the
 actual negotiated MTU. Readable records use GATT long reads when necessary.
 
+## Direct channel (L2CAP), 0.8.0 and later
+
+A GATT client has to discover the server's attribute database before it can read
+anything. The phone's database holds the services of every app on the phone, so on
+the Nomad that discovery takes about three seconds on every connection (see
+[PERFORMANCE-NOTES.md](PERFORMANCE-NOTES.md)). From 0.8.0 the phone also listens on
+an LE L2CAP connection-oriented channel, which has no attribute database.
+
+**Discovery.** The scan response's service data becomes the eight-byte discovery
+hint followed by the channel's PSM as two big-endian bytes. Scan filters compare a
+prefix, so receivers that only know the hint still find the phone and use GATT. A
+phone that cannot open the channel advertises the hint alone.
+
+**Protection.** The channel is opened without Bluetooth-level pairing or
+encryption. It relies on the same application-level handshake and sealed records as
+GATT: the challenge is the only thing sent in clear, and a peer without the pairing
+secret gets nothing else. The purposes, payloads and limits of the records are
+unchanged.
+
+**Framing.** `type[1] || length[2, big-endian] || payload`, with a payload of at
+most 512 bytes:
+
+| Type | Direction | Payload |
+| --- | --- | --- |
+| 1 | phone to Supernote | challenge, `0x02 \|\| serverNonce[32]` |
+| 2 | Supernote to phone | authentication, as written to the GATT characteristic |
+| 3, 4, 5 | phone to Supernote | sealed metadata, URL prefix and URL suffix records |
+| 6 | Supernote to phone | sealed acknowledgement |
+| 7 | phone to Supernote | one byte, `1` when the acknowledgement was accepted |
+
+**Sequence.** The phone sends a challenge as soon as a link is ready. The Supernote
+answers with its proof, the phone sends the three records, and the Supernote saves
+the link and sends the acknowledgement. The phone answers with the result. If more
+links are waiting, the phone sends a new challenge on the same channel when the next
+one is ready, and that link gets its own handshake and keys. Otherwise the Supernote
+closes the channel.
+
+**Limits.** The phone serves at most four peers, a challenge expires after 60
+seconds, and a wrong proof or a malformed frame closes the channel.
+
+**Fallback.** If the channel is not open within three seconds, or fails before a
+link has arrived, the receiver connects to the same phone over GATT. After two such
+failures in a row it skips the channel for twelve hours. A link received over the
+channel, or a new pairing code, clears that. If the channel drops after a link has
+arrived, the delivery is retried like any interrupted delivery.
 ## Save and retry protocol
 
 Before insertion, flush the note and durably journal the item ID, URL, original
