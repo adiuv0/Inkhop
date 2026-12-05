@@ -1,742 +1,329 @@
 package com.linkbridgesupernote
 
-import android.Manifest
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCallback
-import android.bluetooth.BluetoothGattCharacteristic
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
-import android.bluetooth.le.ScanResult
-import android.bluetooth.le.ScanSettings
+import android.bluetooth.*
+import android.bluetooth.le.*
 import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
+import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelUuid
-import com.facebook.react.bridge.Arguments
-import com.facebook.react.bridge.Promise
-import com.facebook.react.bridge.ReactApplicationContext
-import com.facebook.react.bridge.ReactContextBaseJavaModule
-import com.facebook.react.bridge.ReactMethod
+import android.os.SystemClock
+import com.facebook.react.bridge.*
+import com.linkbridge.protocol.SecureChannel
+import com.linkbridge.storage.DeliveryStore
+import com.linkbridge.storage.PairingStore
 import java.nio.charset.StandardCharsets
 import java.util.UUID
-import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.ceil
 
-class LinkBridgeProbeModule(
-    private val reactContext: ReactApplicationContext
-) : ReactContextBaseJavaModule(reactContext) {
+/** All state and callbacks are confined to the main looper; each receive owns its session. */
+class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
+    ReactContextBaseJavaModule(context) {
+  private val main = Handler(Looper.getMainLooper())
+  private val pairing = PairingStore(context)
+  private val deliveries = DeliveryStore(context)
+  private var session: ReceiveSession? = null
 
-  private data class DeviceResult(
-      val address: String,
-      val name: String?,
-      val rssi: Int,
-      val serviceUuids: List<String>
-  )
+  override fun getName() = "LinkBridgeProbe"
 
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private val scanResults = linkedMapOf<String, DeviceResult>()
-  private var activeCallback: ScanCallback? = null
-  private var activePromise: Promise? = null
-  private var activeScanner: android.bluetooth.le.BluetoothLeScanner? = null
-  private var requestedServiceUuid: String? = null
-  private var scanStartedAt: Long = 0L
-  private var scanTimeout: Runnable? = null
-
-  private var receivePromise: Promise? = null
-  private var receiveScanner: android.bluetooth.le.BluetoothLeScanner? = null
-  private var receiveScanCallback: ScanCallback? = null
-  private var receiveGatt: BluetoothGatt? = null
-  private var receiveServiceUuid: UUID? = null
-  private var receiveUrlCharacteristicUuid: UUID? = null
-  private var receiveMetadataCharacteristicUuid: UUID? = null
-  private var receiveAckCharacteristicUuid: UUID? = null
-  private var receiveStartedAt: Long = 0L
-  private var receiveDeviceName: String? = null
-  private var receiveDeviceAddress: String? = null
-  private var receiveRssi: Int = 0
-  private var receiveMtu: Int = 23
-  private var receiveDiscoveryStarted = false
-  private var receiveTimeout: Runnable? = null
-  private var receiveSessionTimeout: Runnable? = null
-  private var receiveAckPromise: Promise? = null
-  private var receivedItemId: String? = null
-  private var receivedTitle: String = ""
-  private var receivedCreatedAt: Long = 0L
-
-  override fun getName(): String = "LinkBridgeProbe"
-
-  @ReactMethod
-  fun getCapabilities(promise: Promise) {
-    try {
-      val packageManager = reactContext.packageManager
-      val bluetoothManager =
-          reactContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-      val adapter = bluetoothManager?.adapter
-      val result = Arguments.createMap()
-
-      result.putInt("sdkInt", Build.VERSION.SDK_INT)
-      result.putString("androidRelease", Build.VERSION.RELEASE)
-      result.putString("runtimePackage", reactContext.packageName)
-      result.putInt("targetSdk", reactContext.applicationInfo.targetSdkVersion)
-      result.putBoolean(
-          "bleFeaturePresent",
-          packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE))
-      result.putBoolean("adapterPresent", adapter != null)
-      result.putBoolean("adapterEnabled", adapter?.isEnabled == true)
-      result.putBoolean("scannerAvailable", adapter?.bluetoothLeScanner != null)
-      result.putBoolean(
-          "multipleAdvertisementSupported",
-          adapter?.isMultipleAdvertisementSupported == true)
-
-      val permissions = Arguments.createMap()
-      permissionState(Manifest.permission.BLUETOOTH, permissions)
-      permissionState(Manifest.permission.BLUETOOTH_ADMIN, permissions)
-      permissionState(Manifest.permission.ACCESS_FINE_LOCATION, permissions)
-      permissionState(Manifest.permission.ACCESS_COARSE_LOCATION, permissions)
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        permissionState(Manifest.permission.BLUETOOTH_SCAN, permissions)
-        permissionState(Manifest.permission.BLUETOOTH_CONNECT, permissions)
-      }
-      result.putMap("permissions", permissions)
-
-      val bondedCount = try {
-        adapter?.bondedDevices?.size ?: 0
-      } catch (_: SecurityException) {
-        -1
-      }
-      result.putInt("bondedDeviceCount", bondedCount)
-      promise.resolve(result)
-    } catch (error: Throwable) {
-      promise.reject("capability_check_failed", error.message, error)
+  private fun onMain(promise: Promise, block: () -> Unit) {
+    main.post {
+      try { block() }
+      catch (_: Exception) { promise.reject("linkbridge_failed", "Inkhop could not access Bluetooth or local storage. Check pairing and try again.") }
     }
   }
 
-  @ReactMethod
-  fun startScan(serviceUuid: String, timeoutMs: Double, promise: Promise) {
-    if (activePromise != null || receivePromise != null || receiveGatt != null) {
-      promise.reject("scan_in_progress", "A BLE scan is already running")
-      return
-    }
-
-    val parsedUuid = try {
-      ParcelUuid(UUID.fromString(serviceUuid))
-    } catch (error: IllegalArgumentException) {
-      promise.reject("invalid_service_uuid", "Invalid service UUID: $serviceUuid", error)
-      return
-    }
-
-    val bluetoothManager =
-        reactContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-    val adapter = bluetoothManager?.adapter
-    if (adapter == null) {
-      promise.reject("bluetooth_unavailable", "This device has no Bluetooth adapter")
-      return
-    }
-    if (!adapter.isEnabled) {
-      promise.reject("bluetooth_disabled", "Bluetooth is turned off on the Supernote")
-      return
-    }
-
-    val scanner = adapter.bluetoothLeScanner
-    if (scanner == null) {
-      promise.reject("scanner_unavailable", "The BLE scanner is unavailable")
-      return
-    }
-
-    val boundedTimeout = timeoutMs.toLong().coerceIn(1_000L, 30_000L)
-    scanResults.clear()
-    activePromise = promise
-    activeScanner = scanner
-    requestedServiceUuid = parsedUuid.uuid.toString()
-    scanStartedAt = System.currentTimeMillis()
-
-    val callback = object : ScanCallback() {
-      override fun onScanResult(callbackType: Int, result: ScanResult) {
-        recordResult(result)
-      }
-
-      override fun onBatchScanResults(results: MutableList<ScanResult>) {
-        results.forEach(::recordResult)
-      }
-
-      override fun onScanFailed(errorCode: Int) {
-        finishScan("scan_failed_$errorCode", "Android BLE scan failed with code $errorCode")
-      }
-    }
-    activeCallback = callback
-
-    try {
-      val filter = ScanFilter.Builder().setServiceUuid(parsedUuid).build()
-      val settings =
-          ScanSettings.Builder()
-              .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-              .build()
-      scanner.startScan(listOf(filter), settings, callback)
-      val timeout = Runnable { finishScan() }
-      scanTimeout = timeout
-      mainHandler.postDelayed(timeout, boundedTimeout)
-    } catch (error: SecurityException) {
-      finishScan("scan_permission_denied", error.message ?: "BLE scan permission denied")
-    } catch (error: Throwable) {
-      finishScan("scan_start_failed", error.message ?: "Unable to start BLE scan")
-    }
+  @ReactMethod fun isPaired(promise: Promise) = onMain(promise) {
+    promise.resolve(pairing.configured())
   }
 
-  @ReactMethod
-  fun stopScan(promise: Promise) {
-    if (activePromise == null) {
-      promise.resolve(false)
-      return
+  @ReactMethod fun savePairingCode(code: String, promise: Promise) = onMain(promise) {
+    val secret = try { SecureChannel.parseCode(code) } catch (error: IllegalArgumentException) {
+      promise.reject("invalid_pairing_code", error.message); return@onMain
     }
-    finishScan()
+    session?.close("pairing_changed", "Pairing changed. Start receiving again.")
+    pairing.save(secret)
     promise.resolve(true)
   }
 
-  @ReactMethod
-  fun receiveItem(
-      serviceUuid: String,
-      urlCharacteristicUuid: String,
-      metadataCharacteristicUuid: String,
-      ackCharacteristicUuid: String,
-      timeoutMs: Double,
-      promise: Promise
+  @ReactMethod fun readJournal(id: String, promise: Promise) = onMain(promise) {
+    promise.resolve(deliveries.read(id))
+  }
+
+  @ReactMethod fun beginJournal(encoded: String, promise: Promise) = onMain(promise) {
+    promise.resolve(deliveries.begin(encoded))
+  }
+
+  @ReactMethod fun completeJournal(id: String, promise: Promise) = onMain(promise) {
+    promise.resolve(deliveries.complete(id))
+  }
+
+  @ReactMethod fun measureLabel(text: String, fontSize: Double, maxWidth: Double, promise: Promise) = onMain(promise) {
+    require(fontSize in 10.0..100.0 && maxWidth in 100.0..10000.0)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = fontSize.toFloat() }
+    val available = (maxWidth - fontSize * 2).toFloat()
+    var label = text.take(1000)
+    if (paint.measureText(label) > available) {
+      while (label.isNotEmpty() && paint.measureText(label.trimEnd() + "…") > available) {
+        label = label.substring(0, label.offsetByCodePoints(label.length, -1))
+      }
+      label = label.trimEnd() + "…"
+    }
+    promise.resolve(Arguments.createMap().apply {
+      putString("label", label)
+      putDouble("width", ceil(paint.measureText(label) + fontSize * 2))
+      putDouble("height", ceil(maxOf(fontSize * 2, paint.fontMetrics.descent - paint.fontMetrics.ascent + fontSize)))
+    })
+  }
+
+  @ReactMethod fun receiveItem(timeoutMs: Double, promise: Promise) = onMain(promise) {
+    if (session != null) {
+      promise.reject("bluetooth_busy", "An Inkhop receive is already running.")
+      return@onMain
+    }
+    if (!pairing.configured()) {
+      promise.reject("pairing_required", "Enter the pairing code shown by Inkhop on your phone.")
+      return@onMain
+    }
+    val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+    if (adapter == null || !adapter.isEnabled || adapter.bluetoothLeScanner == null) {
+      promise.reject("bluetooth_unavailable", "Turn on Bluetooth on the Supernote.")
+      return@onMain
+    }
+    val current = ReceiveSession(promise, pairing.load(), adapter.bluetoothLeScanner, timeoutMs.toLong().coerceIn(3000L, 45000L))
+    session = current
+    current.start()
+  }
+
+  @ReactMethod fun acknowledgeItem(id: String, promise: Promise) = onMain(promise) {
+    val current = session
+    if (current == null) promise.reject("ack_session_missing", "The secure phone connection has closed. Retry to resend confirmation.")
+    else current.acknowledge(id, promise)
+  }
+
+  @ReactMethod fun cancelReceive(promise: Promise) = onMain(promise) {
+    val existed = session != null
+    session?.close("receive_cancelled", "Receiving was cancelled.")
+    promise.resolve(existed)
+  }
+
+  override fun invalidate() {
+    main.post { session?.close("module_closed", "Inkhop was closed.") }
+    super.invalidate()
+  }
+
+  private inner class ReceiveSession(
+      private var receive: Promise?,
+      private val secret: ByteArray,
+      private val scanner: BluetoothLeScanner,
+      private val timeoutMs: Long,
   ) {
-    if (activePromise != null || receivePromise != null || receiveGatt != null) {
-      promise.reject("bluetooth_busy", "A LinkBridge Bluetooth operation is already running")
-      return
+    private var gatt: BluetoothGatt? = null
+    private var ack: Promise? = null
+    private var timeout: Runnable? = null
+    private var discoveryFallback: Runnable? = null
+    private var discovered = false
+    private var channel: SecureChannel? = null
+    private var metadata: JSONObject? = null
+    private var firstUrl: ByteArray? = null
+    private var mtu = 23
+    // Milliseconds from the start of the scan to each milestone. Durations only.
+    private val startedAt = SystemClock.elapsedRealtime()
+    private val marks = LinkedHashMap<String, Int>()
+
+    private fun mark(name: String) {
+      if (name !in marks) marks[name] = (SystemClock.elapsedRealtime() - startedAt).toInt()
     }
 
-    val parsedService = try {
-      UUID.fromString(serviceUuid)
-    } catch (error: IllegalArgumentException) {
-      promise.reject("invalid_service_uuid", "Invalid service UUID: $serviceUuid", error)
-      return
-    }
-    val parsedUrlCharacteristic = try {
-      UUID.fromString(urlCharacteristicUuid)
-    } catch (error: IllegalArgumentException) {
-      promise.reject(
-        "invalid_characteristic_uuid",
-          "Invalid URL characteristic UUID: $urlCharacteristicUuid",
-          error)
-      return
-    }
-    val parsedMetadataCharacteristic = try {
-      UUID.fromString(metadataCharacteristicUuid)
-    } catch (error: IllegalArgumentException) {
-      promise.reject(
-          "invalid_characteristic_uuid",
-          "Invalid metadata characteristic UUID: $metadataCharacteristicUuid",
-          error)
-      return
-    }
-    val parsedAckCharacteristic = try {
-      UUID.fromString(ackCharacteristicUuid)
-    } catch (error: IllegalArgumentException) {
-      promise.reject(
-          "invalid_characteristic_uuid",
-          "Invalid acknowledgement characteristic UUID: $ackCharacteristicUuid",
-          error)
-      return
-    }
-
-    val bluetoothManager =
-        reactContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-    val adapter = bluetoothManager?.adapter
-    val scanner = adapter?.bluetoothLeScanner
-    if (adapter == null || scanner == null) {
-      promise.reject("bluetooth_unavailable", "Bluetooth scanning is unavailable")
-      return
-    }
-    if (!adapter.isEnabled) {
-      promise.reject("bluetooth_disabled", "Bluetooth is turned off on the Supernote")
-      return
-    }
-
-    receivePromise = promise
-    receiveScanner = scanner
-    receiveServiceUuid = parsedService
-    receiveUrlCharacteristicUuid = parsedUrlCharacteristic
-    receiveMetadataCharacteristicUuid = parsedMetadataCharacteristic
-    receiveAckCharacteristicUuid = parsedAckCharacteristic
-    receiveStartedAt = System.currentTimeMillis()
-    receiveDiscoveryStarted = false
-    receiveMtu = 23
-    receivedItemId = null
-    receivedTitle = ""
-    receivedCreatedAt = 0L
-
-    val callback = object : ScanCallback() {
-      override fun onScanResult(callbackType: Int, result: ScanResult) {
-        connectToPhone(result)
-      }
-
-      override fun onBatchScanResults(results: MutableList<ScanResult>) {
-        results.firstOrNull()?.let(::connectToPhone)
-      }
-
-      override fun onScanFailed(errorCode: Int) {
-        finishReceive(
-            "receive_scan_failed_$errorCode",
-            "Android BLE scan failed with code $errorCode")
-      }
-    }
-    receiveScanCallback = callback
-
-    try {
-      val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(parsedService)).build()
-      val settings =
-          ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
-      scanner.startScan(listOf(filter), settings, callback)
-      val timeout = Runnable {
-        finishReceive(
-            "receive_timeout",
-            "No queued LinkBridge item was received before the timeout")
-      }
-      receiveTimeout = timeout
-      mainHandler.postDelayed(timeout, timeoutMs.toLong().coerceIn(3_000L, 45_000L))
-    } catch (error: Throwable) {
-      finishReceive("receive_start_failed", error.message ?: "Unable to start receiving")
-    }
-  }
-
-  @ReactMethod
-  @Synchronized
-  fun hasReceipt(itemId: String, promise: Promise) {
-    if (itemId.isBlank()) {
-      promise.reject("invalid_item_id", "The LinkBridge item ID is empty")
-      return
-    }
-    promise.resolve(readReceiptIds().contains(itemId))
-  }
-
-  @ReactMethod
-  @Synchronized
-  fun recordReceipt(itemId: String, promise: Promise) {
-    if (itemId.isBlank()) {
-      promise.reject("invalid_item_id", "The LinkBridge item ID is empty")
-      return
-    }
-    val ids = readReceiptIds().filterNot { it == itemId }.toMutableList()
-    ids.add(0, itemId)
-    while (ids.size > 500) ids.removeAt(ids.lastIndex)
-    val encoded = JSONArray()
-    ids.forEach(encoded::put)
-    val saved =
-        reactContext
-            .getSharedPreferences("linkbridge_receipts", Context.MODE_PRIVATE)
-            .edit()
-            .putString("saved_item_ids", encoded.toString())
-            .commit()
-    if (!saved) {
-      promise.reject("receipt_save_failed", "Could not save the LinkBridge insertion receipt")
-      return
-    }
-    promise.resolve(true)
-  }
-
-  @ReactMethod
-  @Synchronized
-  fun acknowledgeItem(itemId: String, promise: Promise) {
-    val gatt = receiveGatt
-    if (gatt == null || receivedItemId == null) {
-      promise.reject("ack_session_missing", "The phone connection is no longer open")
-      return
-    }
-    if (itemId != receivedItemId) {
-      promise.reject("ack_item_mismatch", "The acknowledgement does not match the received item")
-      return
-    }
-    if (receiveAckPromise != null) {
-      promise.reject("ack_in_progress", "A LinkBridge acknowledgement is already in progress")
-      return
-    }
-    val characteristic =
-        receiveServiceUuid?.let(gatt::getService)
-            ?.getCharacteristic(receiveAckCharacteristicUuid)
-    if (characteristic == null) {
-      promise.reject("ack_characteristic_missing", "The phone did not expose save confirmation")
-      closeReceiveSession()
-      return
-    }
-    val bytes =
-        JSONObject()
-            .put("v", 1)
-            .put("id", itemId)
-            .put("status", "saved")
-            .toString()
-            .toByteArray(StandardCharsets.UTF_8)
-    try {
-      @Suppress("DEPRECATION")
-      characteristic.value = bytes
-      characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-      receiveAckPromise = promise
-      if (!gatt.writeCharacteristic(characteristic)) {
-        receiveAckPromise = null
-        promise.reject("ack_write_failed", "Could not send save confirmation to the phone")
-        closeReceiveSession()
-        return
-      }
-      receiveSessionTimeout?.let(mainHandler::removeCallbacks)
-      val timeout = Runnable {
-        val pending = receiveAckPromise
-        receiveAckPromise = null
-        pending?.reject("ack_timeout", "The phone did not confirm the saved link")
-        closeReceiveSession()
-      }
-      receiveSessionTimeout = timeout
-      mainHandler.postDelayed(timeout, 10_000L)
-    } catch (error: Throwable) {
-      receiveAckPromise = null
-      promise.reject("ack_write_failed", error.message ?: "Could not confirm the saved link", error)
-      closeReceiveSession()
-    }
-  }
-
-  @ReactMethod
-  @Synchronized
-  fun cancelReceive(promise: Promise) {
-    val hadSession = receivePromise != null || receiveGatt != null
-    val pendingReceive = receivePromise
-    receivePromise = null
-    closeReceiveSession()
-    pendingReceive?.reject("receive_cancelled", "LinkBridge receiving was cancelled")
-    promise.resolve(hadSession)
-  }
-
-  private fun readReceiptIds(): MutableList<String> {
-    val encoded =
-        reactContext
-            .getSharedPreferences("linkbridge_receipts", Context.MODE_PRIVATE)
-            .getString("saved_item_ids", "[]")
-            ?: "[]"
-    val result = mutableListOf<String>()
-    try {
-      val array = JSONArray(encoded)
-      for (index in 0 until array.length()) {
-        val id = array.optString(index).trim()
-        if (id.isNotEmpty() && !result.contains(id)) result.add(id)
-      }
-    } catch (_: Throwable) {
-    }
-    return result
-  }
-
-  private fun permissionState(permission: String, target: com.facebook.react.bridge.WritableMap) {
-    val shortName = permission.substringAfterLast('.')
-    target.putBoolean(
-        shortName,
-        reactContext.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
-  }
-
-  private fun recordResult(result: ScanResult) {
-    val address = try {
-      result.device.address ?: "unknown"
-    } catch (_: SecurityException) {
-      "permission-denied"
-    }
-    val name = try {
-      result.device.name ?: result.scanRecord?.deviceName
-    } catch (_: SecurityException) {
-      result.scanRecord?.deviceName
-    }
-    val services =
-        result.scanRecord?.serviceUuids?.map { it.uuid.toString() } ?: emptyList()
-    scanResults[address] = DeviceResult(address, name, result.rssi, services)
-  }
-
-  @Synchronized
-  private fun connectToPhone(result: ScanResult) {
-    if (receivePromise == null || receiveGatt != null) return
-    try {
-      receiveScanCallback?.let { receiveScanner?.stopScan(it) }
-      receiveDeviceName = result.device.name ?: result.scanRecord?.deviceName
-      receiveDeviceAddress = result.device.address
-      receiveRssi = result.rssi
-      receiveGatt =
-          result.device.connectGatt(
-              reactContext,
-              false,
-              receiveGattCallback,
-              BluetoothDevice.TRANSPORT_LE)
-      if (receiveGatt == null) {
-        finishReceive("gatt_connect_failed", "Could not connect to the LinkBridge phone service")
-      }
-    } catch (error: Throwable) {
-      finishReceive("gatt_connect_failed", error.message ?: "Could not connect to the phone")
-    }
-  }
-
-  private val receiveGattCallback = object : BluetoothGattCallback() {
-    override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-      if (status != BluetoothGatt.GATT_SUCCESS) {
-        finishReceive("gatt_connection_error", "Bluetooth connection failed with status $status")
-        return
-      }
-      if (newState == BluetoothProfile.STATE_CONNECTED) {
-        try {
-          gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
-          if (!gatt.requestMtu(517)) discoverServices(gatt)
-          // Android permits only one queued GATT operation. The Nomad can take
-          // roughly two seconds to negotiate MTU, so service discovery normally
-          // starts from onMtuChanged. This is only a lost-callback fallback.
-          mainHandler.postDelayed({ discoverServices(gatt) }, 5_000L)
-        } catch (error: Throwable) {
-          finishReceive("gatt_setup_failed", error.message ?: "Could not prepare the connection")
-        }
-      } else if (newState == BluetoothProfile.STATE_DISCONNECTED && gatt === receiveGatt) {
-        if (receivePromise != null) {
-          finishReceive("gatt_disconnected", "The phone disconnected before sending the link")
-        } else {
-          val pendingAck = receiveAckPromise
-          receiveAckPromise = null
-          closeReceiveSession()
-          pendingAck?.reject(
-              "ack_disconnected", "The phone disconnected before confirming the saved link")
-        }
+    /** Dispatch and identity-check even when an event was queued before close/retry. */
+    private fun event(block: () -> Unit) {
+      main.post {
+        if (session !== this) return@post
+        try { block() }
+        catch (_: Exception) { close("secure_transfer_failed", "Secure transfer failed. Check that both devices use the same pairing code, then retry.") }
       }
     }
 
-    override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-      if (status == BluetoothGatt.GATT_SUCCESS) receiveMtu = mtu
-      discoverServices(gatt)
+    private fun armTimeout(delay: Long, code: String, message: String) {
+      timeout?.let(main::removeCallbacks)
+      timeout = Runnable { if (session === this) close(code, message) }.also { main.postDelayed(it, delay) }
     }
 
-    override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-      if (receivePromise == null) return
-      if (status != BluetoothGatt.GATT_SUCCESS) {
-        finishReceive("service_discovery_failed", "Service discovery failed with status $status")
-        return
-      }
-      val characteristic =
-          receiveServiceUuid?.let(gatt::getService)
-              ?.getCharacteristic(receiveMetadataCharacteristicUuid)
-      if (characteristic == null) {
-        finishReceive(
-            "metadata_characteristic_missing", "The phone did not expose LinkBridge item metadata")
-        return
-      }
-      if (!gatt.readCharacteristic(characteristic)) {
-        finishReceive("metadata_read_failed", "Could not request item metadata from the phone")
-      }
+    fun start() {
+      try {
+        val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(SecureChannel.SERVICE))
+            .setServiceData(ParcelUuid(SecureChannel.SERVICE), SecureChannel.pairingId(secret)).build()
+        scanner.startScan(listOf(filter), ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), scan)
+        armTimeout(timeoutMs, "receive_timeout", "No matching phone was found. Open Inkhop on the paired phone and check that both apps are version 0.6 or newer.")
+      } catch (_: Exception) { close("scan_failed", "Could not scan. Check Bluetooth permissions.") }
+    }
+
+    private val scan = object : ScanCallback() {
+      override fun onScanResult(callbackType: Int, result: ScanResult) = event { connect(result) }
+      override fun onBatchScanResults(results: MutableList<ScanResult>) = event { results.firstOrNull()?.let(::connect) }
+      override fun onScanFailed(errorCode: Int) = event { close("scan_failed", "Bluetooth scanning failed. Try again.") }
+    }
+
+    private fun connect(result: ScanResult) {
+      if (gatt != null) return
+      mark("found")
+      scanner.stopScan(scan)
+      gatt = result.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+      if (gatt == null) close("connect_failed", "Could not connect to the paired phone.")
+    }
+
+    private fun discover(connection: BluetoothGatt) {
+      if (connection !== gatt || discovered) return
+      discovered = true
+      discoveryFallback?.let(main::removeCallbacks)
+      discoveryFallback = null
+      if (mtu < 128) { close("mtu_too_small", "Could not negotiate a secure Bluetooth transfer. Try again."); return }
+      if (!connection.discoverServices()) close("discovery_failed", "Could not find the secure Inkhop service.")
+    }
+
+    private fun characteristic(uuid: UUID): BluetoothGattCharacteristic {
+      return gatt?.getService(SecureChannel.SERVICE)?.getCharacteristic(uuid)
+          ?: throw IllegalStateException("Missing secure characteristic")
+    }
+
+    private fun read(uuid: UUID) {
+      if (gatt?.readCharacteristic(characteristic(uuid)) != true) throw IllegalStateException("Read failed")
     }
 
     @Suppress("DEPRECATION")
-    override fun onCharacteristicRead(
-        gatt: BluetoothGatt,
-        characteristic: BluetoothGattCharacteristic,
-        status: Int
-    ) {
-      if (status != BluetoothGatt.GATT_SUCCESS) {
-        finishReceive("item_read_failed", "Link read failed with status $status")
-        return
-      }
-      when (characteristic.uuid) {
-        receiveMetadataCharacteristicUuid -> {
-          if (!acceptReceivedMetadata(characteristic.value)) return
-          val urlCharacteristic =
-              receiveServiceUuid?.let(gatt::getService)
-                  ?.getCharacteristic(receiveUrlCharacteristicUuid)
-          if (urlCharacteristic == null) {
-            finishReceive("url_characteristic_missing", "The phone did not expose the link URL")
-          } else if (!gatt.readCharacteristic(urlCharacteristic)) {
-            finishReceive("url_read_failed", "Could not request the URL from the phone")
+    private fun write(uuid: UUID, value: ByteArray) {
+      if (value.size > mtu - 3) throw IllegalStateException("Write exceeds negotiated MTU")
+      val target = characteristic(uuid)
+      target.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+      target.value = value
+      if (gatt?.writeCharacteristic(target) != true) throw IllegalStateException("Write failed")
+    }
+
+    private val callback = object : BluetoothGattCallback() {
+      override fun onConnectionStateChange(connection: BluetoothGatt, status: Int, newState: Int) = event {
+        if (connection !== gatt) return@event
+        if (status != BluetoothGatt.GATT_SUCCESS || newState == BluetoothProfile.STATE_DISCONNECTED) {
+          close("disconnected", "The phone disconnected. Your queued link can be retried.")
+        } else if (newState == BluetoothProfile.STATE_CONNECTED) {
+          mark("connected")
+          connection.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+          if (!connection.requestMtu(517)) discover(connection)
+          else {
+            discoveryFallback = Runnable { if (session === this@ReceiveSession) discover(connection) }
+                .also { main.postDelayed(it, 5000L) }
           }
         }
-        receiveUrlCharacteristicUuid -> acceptReceivedUrl(characteristic.value)
-        else -> finishReceive("unexpected_characteristic", "The phone returned an unexpected value")
+      }
+
+      override fun onMtuChanged(connection: BluetoothGatt, value: Int, status: Int) = event {
+        if (connection !== gatt) return@event
+        if (status == BluetoothGatt.GATT_SUCCESS) mtu = value
+        mark("mtu")
+        discover(connection)
+      }
+
+      override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) = event {
+        if (connection !== gatt) return@event
+        if (status != BluetoothGatt.GATT_SUCCESS) throw IllegalStateException("Discovery failed")
+        mark("services")
+        read(SecureChannel.CHALLENGE)
+      }
+
+      @Suppress("DEPRECATION")
+      override fun onCharacteristicRead(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+        val value = characteristic.value?.clone()
+        event {
+          if (connection !== gatt || receive == null) return@event
+          if (status != BluetoothGatt.GATT_SUCCESS || value == null) throw IllegalStateException("Read failed")
+          when (characteristic.uuid) {
+            SecureChannel.CHALLENGE -> {
+              val nonce = SecureChannel.randomBytes(32)
+              channel = SecureChannel.client(secret, value, nonce)
+              write(SecureChannel.AUTH, SecureChannel.authentication(secret, value, nonce))
+            }
+            SecureChannel.METADATA -> {
+              val decoded = channel!!.open("phone/metadata", value)
+              metadata = JSONObject(String(decoded, StandardCharsets.UTF_8))
+              val meta = metadata!!
+              if (meta.optInt("v") != SecureChannel.VERSION || meta.optString("id").length !in 1..128) throw IllegalStateException("Invalid metadata")
+              read(SecureChannel.URL_FIRST)
+            }
+            SecureChannel.URL_FIRST -> {
+              firstUrl = channel!!.open("phone/url-0", value)
+              read(SecureChannel.URL_LAST)
+            }
+            SecureChannel.URL_LAST -> deliver(SecureChannel.join(firstUrl ?: throw IllegalStateException("Missing URL prefix"), channel!!.open("phone/url-1", value)))
+            else -> throw IllegalStateException("Unexpected record")
+          }
+        }
+      }
+
+      override fun onCharacteristicWrite(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) = event {
+        if (connection !== gatt) return@event
+        if (status != BluetoothGatt.GATT_SUCCESS) throw IllegalStateException("Write rejected")
+        if (characteristic.uuid == SecureChannel.AUTH && receive != null) { mark("authenticated"); read(SecureChannel.METADATA) }
+        else if (characteristic.uuid == SecureChannel.ACK) {
+          val pending = ack ?: return@event
+          ack = null
+          pending.resolve(true)
+          close("complete", "Delivery complete.")
+        }
       }
     }
 
-    override fun onCharacteristicWrite(
-        gatt: BluetoothGatt,
-        characteristic: BluetoothGattCharacteristic,
-        status: Int
-    ) {
-      if (characteristic.uuid != receiveAckCharacteristicUuid || gatt !== receiveGatt) return
-      val promise = receiveAckPromise ?: return
-      receiveAckPromise = null
-      receiveSessionTimeout?.let(mainHandler::removeCallbacks)
-      receiveSessionTimeout = null
-      if (status == BluetoothGatt.GATT_SUCCESS) {
-        promise.resolve(true)
-      } else {
-        promise.reject("ack_write_failed", "Save confirmation failed with status $status")
+    private fun deliver(bytes: ByteArray) {
+      val promise = receive ?: return
+      val meta = metadata ?: throw IllegalStateException("Missing metadata")
+      val url = String(bytes, StandardCharsets.UTF_8)
+      val uri = java.net.URI(url)
+      if (bytes.size > 500 || uri.host == null || uri.scheme !in listOf("http", "https")) throw IllegalStateException("Invalid URL")
+      receive = null
+      mark("received")
+      armTimeout(45000L, "session_expired", "The secure session expired. Retry to resend confirmation.")
+      promise.resolve(Arguments.createMap().apply {
+        putInt("version", SecureChannel.VERSION)
+        putString("id", meta.getString("id"))
+        putString("title", meta.optString("title"))
+        putDouble("createdAt", meta.optLong("createdAt").toDouble())
+        // How many more links the phone still holds; absent from 0.6.0 phones.
+        putInt("remaining", meta.optInt("remaining", 0).coerceIn(0, 100))
+        putMap("timing", Arguments.createMap().apply { marks.forEach { (name, elapsed) -> putInt(name, elapsed) } })
+        putString("url", url)
+      })
+    }
+
+    fun acknowledge(id: String, promise: Promise) {
+      if (receive != null || id != metadata?.optString("id") || channel == null) {
+        promise.reject("ack_mismatch", "The saved item does not match this secure session."); return
       }
-      closeReceiveSession()
-    }
-  }
-
-  @Synchronized
-  private fun discoverServices(gatt: BluetoothGatt) {
-    if (receivePromise == null || receiveDiscoveryStarted || gatt !== receiveGatt) return
-    receiveDiscoveryStarted = true
-    try {
-      if (!gatt.discoverServices()) {
-        finishReceive("service_discovery_failed", "Could not start service discovery")
-      }
-    } catch (error: Throwable) {
-      finishReceive("service_discovery_failed", error.message ?: "Could not discover services")
-    }
-  }
-
-  private fun acceptReceivedMetadata(bytes: ByteArray?): Boolean {
-    val raw = bytes?.toString(StandardCharsets.UTF_8)?.trim().orEmpty()
-    try {
-      val metadata = JSONObject(raw)
-      if (metadata.optInt("v", 0) != 1) {
-        finishReceive("unsupported_protocol", "The phone is using an unsupported LinkBridge version")
-        return false
-      }
-      val itemId = metadata.optString("id").trim()
-      if (itemId.isEmpty() || itemId.length > 128) {
-        finishReceive("invalid_item_id", "The phone sent an invalid LinkBridge item ID")
-        return false
-      }
-      receivedItemId = itemId
-      receivedTitle = metadata.optString("title").replace(Regex("\\s+"), " ").trim()
-      receivedCreatedAt = metadata.optLong("createdAt", 0L)
-      return true
-    } catch (error: Throwable) {
-      finishReceive("invalid_metadata", "The phone sent malformed LinkBridge metadata")
-      return false
-    }
-  }
-
-  private fun acceptReceivedUrl(bytes: ByteArray?) {
-    val url = bytes?.toString(StandardCharsets.UTF_8)?.trim().orEmpty()
-    if (!(url.startsWith("https://") || url.startsWith("http://"))) {
-      finishReceive("invalid_url", "The phone returned text that is not an HTTP URL")
-      return
-    }
-    if (url.toByteArray(StandardCharsets.UTF_8).size > 500) {
-      finishReceive("url_too_long", "The phone returned a URL larger than this LinkBridge version supports")
-      return
-    }
-    deliverReceivedItem(url)
-  }
-
-  @Synchronized
-  private fun deliverReceivedItem(url: String) {
-    val promise = receivePromise ?: return
-    val itemId = receivedItemId
-    if (itemId == null) {
-      finishReceive("metadata_missing", "The phone sent a URL without item metadata")
-      return
-    }
-    try {
-      receiveScanCallback?.let { receiveScanner?.stopScan(it) }
-    } catch (_: Throwable) {
-    }
-    receiveTimeout?.let(mainHandler::removeCallbacks)
-    receiveTimeout = null
-    receiveScanner = null
-    receiveScanCallback = null
-    receivePromise = null
-
-    val sessionTimeout = Runnable { closeReceiveSession() }
-    receiveSessionTimeout = sessionTimeout
-    mainHandler.postDelayed(sessionTimeout, 45_000L)
-
-    val response = Arguments.createMap()
-    response.putInt("version", 1)
-    response.putString("id", itemId)
-    response.putString("url", url)
-    response.putString("title", receivedTitle)
-    response.putDouble("createdAt", receivedCreatedAt.toDouble())
-    response.putString("deviceName", receiveDeviceName)
-    response.putString("deviceAddress", receiveDeviceAddress)
-    response.putInt("rssi", receiveRssi)
-    response.putInt("mtu", receiveMtu)
-    response.putDouble("durationMs", (System.currentTimeMillis() - receiveStartedAt).toDouble())
-    promise.resolve(response)
-  }
-
-  @Synchronized
-  private fun finishReceive(
-      errorCode: String? = null,
-      errorMessage: String? = null
-  ) {
-    val promise = receivePromise ?: return
-    receivePromise = null
-    closeReceiveSession()
-    if (errorCode != null) {
-      promise.reject(errorCode, errorMessage)
-    } else {
-      promise.reject("receive_ended", errorMessage ?: "LinkBridge receiving ended")
-    }
-  }
-
-  @Synchronized
-  private fun closeReceiveSession() {
-    try {
-      receiveScanCallback?.let { receiveScanner?.stopScan(it) }
-    } catch (_: Throwable) {
-    }
-    try {
-      receiveGatt?.disconnect()
-      receiveGatt?.close()
-    } catch (_: Throwable) {
-    }
-    receiveTimeout?.let(mainHandler::removeCallbacks)
-    receiveSessionTimeout?.let(mainHandler::removeCallbacks)
-
-    receivePromise = null
-    receiveScanner = null
-    receiveScanCallback = null
-    receiveGatt = null
-    receiveTimeout = null
-    receiveSessionTimeout = null
-    receiveDiscoveryStarted = false
-    receivedItemId = null
-    receivedTitle = ""
-    receivedCreatedAt = 0L
-  }
-
-  @Synchronized
-  private fun finishScan(errorCode: String? = null, errorMessage: String? = null) {
-    val promise = activePromise ?: return
-    val callback = activeCallback
-    try {
-      if (callback != null) {
-        activeScanner?.stopScan(callback)
-      }
-    } catch (_: SecurityException) {
-      // Report the original outcome; a permission error while stopping is non-fatal.
+      if (ack != null) { promise.reject("ack_busy", "Confirmation is already pending."); return }
+      ack = promise
+      try {
+        val clear = JSONObject().put("v", SecureChannel.VERSION).put("id", id).put("status", "saved").toString().toByteArray(StandardCharsets.UTF_8)
+        write(SecureChannel.ACK, channel!!.seal("supernote/ack", clear))
+        armTimeout(10000L, "ack_timeout", "The phone did not confirm receipt. Retry without inserting again.")
+      } catch (_: Exception) { close("ack_failed", "Could not send secure confirmation. Retry without inserting again.") }
     }
 
-    activePromise = null
-    activeCallback = null
-    activeScanner = null
-    scanTimeout?.let(mainHandler::removeCallbacks)
-    scanTimeout = null
-
-    if (errorCode != null) {
-      promise.reject(errorCode, errorMessage)
-      return
+    fun close(code: String, message: String) {
+      if (session !== this) return
+      session = null // Invalidate callbacks before disconnecting.
+      timeout?.let(main::removeCallbacks)
+      discoveryFallback?.let(main::removeCallbacks)
+      timeout = null
+      discoveryFallback = null
+      val pendingReceive = receive
+      val pendingAck = ack
+      receive = null
+      ack = null
+      try { scanner.stopScan(scan) } catch (_: Exception) {}
+      try { gatt?.disconnect(); gatt?.close() } catch (_: Exception) {}
+      gatt = null
+      channel = null
+      secret.fill(0)
+      pendingReceive?.reject(code, message)
+      pendingAck?.reject(code, message)
     }
-
-    val response = Arguments.createMap()
-    response.putString("requestedServiceUuid", requestedServiceUuid)
-    response.putDouble("durationMs", (System.currentTimeMillis() - scanStartedAt).toDouble())
-    val devices = Arguments.createArray()
-    scanResults.values.forEach { device ->
-      val item = Arguments.createMap()
-      item.putString("address", device.address)
-      item.putString("name", device.name)
-      item.putInt("rssi", device.rssi)
-      val serviceArray = Arguments.createArray()
-      device.serviceUuids.forEach(serviceArray::pushString)
-      item.putArray("serviceUuids", serviceArray)
-      devices.pushMap(item)
-    }
-    response.putArray("devices", devices)
-    promise.resolve(response)
   }
 }

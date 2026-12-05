@@ -2,19 +2,61 @@
 
 ## Data flow
 
-LinkBridge transfers the shared URL and article title directly from the Android phone to the Supernote over a short-lived Bluetooth Low Energy connection. It does not use a relay, cloud service, shared LAN, analytics service, or LinkBridge account.
+Inkhop transfers the shared URL and article title directly from the Android phone to the Supernote over a short-lived Bluetooth Low Energy connection. It does not use a relay, cloud service, shared LAN, analytics service, or Inkhop account.
 
-The Android app has no internet permission. Pending links are stored in the app's private local preferences until the Supernote confirms that the note was saved. Android backup is disabled for the app.
+Since the 0.6.0 candidate, the phone app has internet permission for optional author/title lookup.
+Every new share can request its HTTPS page, even when the sharing app supplies a
+title, to obtain the author. It follows up to five HTTPS redirects and reads title
+metadata plus author/byline metadata or article JSON-LD. This contacts the publisher
+and redirect services directly, exposing the requested URL and phone IP address to
+them. No Inkhop server, analytics, browser cookies, or login session is involved;
+scripts, images, and other page resources are not loaded.
 
-The Supernote stores only recent delivery identifiers for duplicate prevention. It does not keep a second URL inbox after insertion. The URL itself becomes part of the destination `.note` file, as intended, and can later be transferred by the user's existing Partner-app workflow.
+Turn off **Look up author and title online (phone data)** to disable these requests.
+Manual label edits are preserved. The UI waits at most six seconds, reads at most
+256 KiB per response, and falls back to the supplied title, article slug, or hostname
+when offline, blocked, or handling plain HTTP. A network operation may take time to
+unwind after UI cancellation; its late result cannot send a stopped/discarded item.
+The original URL remains the BLE payload and note destination. Redirects only find
+metadata. The Supernote still needs no internet access. An absent author is not
+guessed from the publication name.
+
+Pending links are stored in the app's private local preferences until the Supernote confirms that the note was saved. Android backup is disabled for the app. The released 0.5.0 phone build has no internet permission.
+
+Since the 0.6.0 candidate, the Supernote plugin stores a recovery journal containing a pending item's
+URL, note path, page, and pre-existing matching link IDs. Successful save/readback
+atomically replaces that entry with a completed item ID; completed IDs are retained
+without eviction. Failed/interrupted deliveries keep the journal for recovery.
+Clearing plugin/host app data destroys that state. The URL also becomes part of the
+destination `.note` file, as intended, and is later transferred by the user's
+existing Partner-app workflow. Queue, journal, and notes rely on device/storage
+protection; Inkhop does not add encryption at rest to these contents.
 
 Release packaging removes an upstream Supernote SDK debug statement that would otherwise print API parameters such as URLs, titles, and note paths to the device log.
 
 ## Current public-beta limitation
 
-LinkBridge 0.5.0 does not yet authenticate the nearby phone at the application layer. The service is advertised only while a link is waiting, and the Supernote scans only while its LinkBridge action is open, which keeps the exposure window short. Nevertheless, a sufficiently close device could theoretically impersonate one side, inject a link, or observe an unprotected Bluetooth session.
+The published 0.5.0 beta does not authenticate the nearby phone at the application layer. The service is advertised only while a link is waiting, and the Supernote scans only while its action is open, which keeps the exposure window short. Nevertheless, a sufficiently close device could theoretically impersonate one side, inject a link, or observe an unprotected Bluetooth session.
 
-Do not use the current beta for secret, credential-bearing, medical, legal, or otherwise sensitive URLs in a hostile radio environment. Authenticated pairing and encrypted sessions are required before calling LinkBridge a stable public release.
+Do not use the published beta for secret, credential-bearing, medical, legal, or otherwise sensitive URLs in a hostile radio environment. The candidate described next replaces this with pairing and encrypted sessions, which must be physically validated before calling Inkhop a stable public release.
+
+## Candidate security (0.6.0 and later)
+
+One-time setup exchanges a random 128-bit secret as a 32-character code entered
+locally on the Supernote. Both devices wrap it using Android Keystore. The code
+must remain private; replacing it revokes the old pairing without clearing notes
+or queued links. Both apps must be 0.6.0 or newer. There is no plaintext fallback.
+
+Each BLE connection authenticates possession of the secret and derives a fresh
+session key. URLs, labels, and save acknowledgements use AES-GCM authenticated
+encryption. The stable discovery hint and traffic timing are still observable.
+This does not prevent radio denial of service, relay, or a compromised paired
+device, and has no forward secrecy. Supernote plugins run in a shared host trust
+boundary: do not install untrusted plugins alongside Inkhop.
+
+These changes have automated tests but no independent cryptographic audit or
+physical untrusted-peer test yet. Keep the public-beta caution until those release
+gates are met. See [protocol, recovery rules, and limitations](SECURE-PROTOCOL.md).
 
 ## Responsible reporting
 

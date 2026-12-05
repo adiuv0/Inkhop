@@ -44,13 +44,22 @@ public final class LinkProtocolTest {
             title.toString(),
             1234L);
 
-        String metadata = item.metadataJson();
+        String metadata = item.metadataJson(3);
         JSONObject parsed = new JSONObject(metadata);
 
         assertTrue(metadata.getBytes(StandardCharsets.UTF_8).length <= LinkItem.MAX_METADATA_BYTES);
         assertEquals(LinkItem.PROTOCOL_VERSION, parsed.getInt("v"));
         assertEquals(item.id, parsed.getString("id"));
+        assertEquals(3, parsed.getInt("remaining"));
         assertFalse(metadata.contains(item.url));
+    }
+
+    @Test
+    public void metadataReportsNoQueueByDefault() throws Exception {
+        LinkItem item = new LinkItem("item-1", "https://example.com/a", "Title", 1L);
+
+        assertEquals(0, new JSONObject(item.metadataJson()).getInt("remaining"));
+        assertEquals(0, new JSONObject(item.metadataJson(-4)).getInt("remaining"));
     }
 
     @Test

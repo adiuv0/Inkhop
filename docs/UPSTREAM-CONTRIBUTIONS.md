@@ -1,8 +1,17 @@
 # Prepared upstream contributions
 
-The proposed changes are intentionally generic: they teach the parser and viewer about native Supernote external URL links rather than adding LinkBridge-specific behavior.
+Since the Obsidian companion plugin (`apps/obsidian-companion`), Inkhop no longer depends on these changes being merged. They remain worth proposing because they would let the Supernote plugin show native web links correctly on its own, including their hover text, for anyone, not only Inkhop users.
+
+The proposed changes are intentionally generic: they teach the parser and viewer about native Supernote external URL links rather than adding Inkhop-specific behavior.
 
 Validated against fresh upstream checkouts on 2026-08-22:
+
+Correction from the reproducible 2026-09-21 build: viewer commit
+`fb9743944ab08fea951ce96322f9de9d39523162` identifies itself as 3.1.2; its pinned
+parser commit `b95d1fdf2e7b3b037f0343c948572aa237c422f1` identifies itself as **0.5.4**.
+The earlier 0.7.1 description below was not reliable provenance. Rev2 artifacts
+record actual upstream commits, exact source-file hashes, dependency lock patches,
+and binary hashes in `BUILD-PROVENANCE.json` and include the matching source.
 
 - `philips/supernote-typescript` 0.7.1: lint, 192 tests, library build, and fixture-site build passed.
 - `philips/supernote-obsidian-plugin` 3.1.2: lint passed with no errors, 222 tests passed, and the production build passed.

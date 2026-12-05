@@ -1,0 +1,101 @@
+# Inkhop secure BLE protocol v2 (introduced in the 0.6.0 candidate)
+
+The project was called LinkBridge when this protocol was designed. The quoted
+`LinkBridge v2 …` labels below are protocol constants and keep that name, so 0.6.0
+and later builds interoperate regardless of what the apps are called.
+
+Both phone and Supernote must be upgraded together. Version 1 plaintext peers
+are deliberately incompatible; there is no automatic downgrade. Stored v1 phone
+outbox items and Supernote completed-delivery IDs migrate without deleting data.
+
+## Pair once
+
+The phone generates a cryptographically random 128-bit shared secret and shows
+it as 32 hexadecimal characters in eight groups. Enter that code locally on the
+Supernote. It is a secret, not a short guessable PIN or a Bluetooth device address.
+The phone hides its code dialog from screenshots. Do not photograph or publish it.
+Both sides wrap the secret with a device-local Android Keystore AES-256-GCM key.
+Replacing the phone code revokes the old pairing and requires entering the new
+code on the Supernote; it does not clear the outbox or delivery journal.
+
+## Discovery and session authentication
+
+Service UUID: `7e57b001-6e88-4a5c-9f8b-7f9b46351a10`. Characteristics use the same
+suffix and prefixes `7e57b002` through `7e57b007` for challenge, authentication,
+metadata, URL prefix, URL suffix, and acknowledgement respectively.
+
+The scan response includes the first eight bytes of
+`HMAC-SHA256(secret, "LinkBridge v2 discovery")`. The receiver filters for this
+identifier. It is an observable, stable discovery hint, **not authentication**.
+
+1. Phone supplies `0x02 || serverNonce[32]`, fresh for each connected peer.
+2. Supernote creates a fresh `clientNonce[32]` and writes
+   `0x02 || clientNonce || HMAC-SHA256(secret, "LinkBridge v2 authenticate" || challenge || clientNonce)`.
+3. Phone compares the proof in constant time. Each challenge can be tried once.
+4. Both derive a 32-byte session key with HKDF-SHA256: input key = shared secret,
+   salt = serverNonce, info = UTF-8 `"LinkBridge v2 session"` followed by clientNonce.
+5. Phone exposes only encrypted link records after authentication. Successful
+   authenticated decryption proves possession of the same secret to the receiver.
+
+An untrusted peer can read a random challenge, but not the link. At most four
+peer challenges are retained by the phone and they expire after 60 seconds.
+Each Supernote receive owns its callbacks, GATT identity, promises, and timers.
+Events from closed sessions are ignored before touching active state.
+
+## Record format
+
+AES-256-GCM with a fresh random 96-bit nonce and 128-bit tag:
+`0x02 || nonce[12] || ciphertext || tag[16]`. Maximum cleartext is 483 bytes
+(512-byte ATT value minus 29 bytes overhead). AAD is UTF-8 `"LinkBridge v2 "`
+followed by one of these direction-specific purposes:
+
+- `phone/metadata`: JSON `{v:2,id,title,createdAt,remaining}`; title truncated at Unicode boundaries if needed.
+  `remaining` (0.7.0 and later, optional) is how many more links the phone still holds. The
+  receiver uses it to start another session for the next link; a missing value means none.
+- `phone/url-0`, `phone/url-1`: first 250 and remaining UTF-8 bytes of the exact URL,
+  respectively. Join bytes before decoding. Total URL limit remains 500 bytes.
+- `supernote/ack`: JSON `{v:2,id,status:"saved"}`.
+
+Phone ciphertext is cached for consistent long/offset reads. Server/client random
+nonces bind records to a fresh connection. Purposes prevent swapping record roles
+or directions. No URL is released or acknowledged using a v1/plaintext fallback.
+The receiver requests MTU 517, requires at least 128, and bounds writes by the
+actual negotiated MTU. Readable records use GATT long reads when necessary.
+
+## Save and retry protocol
+
+Before insertion, flush the note and durably journal the item ID, URL, original
+file/page, and IDs of links to that URL already on the page. After insertion,
+require `{success:true,result:true}` from note save and read back exactly one new
+matching link ID. Since plugin 0.7.1 the readback fetches just the one element that
+the saved page gained, and rereads the whole page whenever the page did not grow by
+exactly that one link. Only then atomically replace the pending journal with a saved
+ID and send the authenticated ACK. The phone removes its item only after
+validating that ACK and successfully committing the outbox update.
+
+An interrupted delivery first revisits the journal's original page. Zero new
+matching links allows insertion; exactly one is recovered without insertion;
+multiple matches, missing identity data, wrong page, or corrupt storage stop with
+an actionable message. A completed receipt allows ACK retry from any page.
+Pending journals retain the URL/file/page until recovery completes. Completed
+receipts keep only IDs and are not evicted. Clearing app/plugin data removes these
+recovery guarantees. Do not manually move/delete an unconfirmed link before retry.
+
+## Limits and test boundary
+
+This is an application-level pre-shared-key protocol, not a standardized BLE
+secure-channel profile, and it has not received an independent cryptographic audit.
+It does not provide forward secrecy, distance bounding, or radio denial-of-service
+protection. Relays, traffic timing, the stable discovery identifier, a compromised
+paired device, someone who learns the code, and malicious plugins sharing the
+Supernote host sandbox remain outside its protection. Notes and queued URLs are
+not additionally encrypted at rest by Inkhop; device/storage protection applies.
+
+Automated tests cover an RFC 5869 key-derivation vector, matching/wrong secrets,
+authentication replay, cross-session replay, altered ciphertext, wrong record
+purpose, bounds, cancellation, stale callbacks, and save/receipt failure recovery.
+Physical interoperability, Keystore behavior on the preview firmware, negotiated
+long reads, and rejection of a separate untrusted radio peer remain release gates.
+
+References: [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html),
+[Android cryptography guidance](https://developer.android.com/privacy-and-security/cryptography).

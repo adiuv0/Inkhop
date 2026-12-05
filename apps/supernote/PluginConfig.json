@@ -1,11 +1,11 @@
 ﻿{
     "pluginID":  "hooccid5k0pjx9ls",
-    "pluginKey":  "LinkBridgeSupernote",
+    "pluginKey":  "InkhopSupernote",
     "iconPath":  "",
     "desc":  "Reliable offline phone-to-Supernote web link transfer",
-    "name":  "LinkBridgeSupernote",
-    "versionCode":  "12",
-    "versionName":  "0.5.0",
+    "name":  "InkhopSupernote",
+    "versionCode":  "17",
+    "versionName":  "0.7.1",
     "jsMainPath":  "index",
     "nativeCodePackage":  "/app.npk",
     "reactPackages":  [

@@ -5,6 +5,7 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import {
@@ -15,53 +16,68 @@ import {
   PointUtils,
 } from 'sn-plugin-lib';
 import {
-  estimateLinkSize,
-  findOpenPlacement,
-  getPagePlacementArea,
-  LINK_FONT_SIZE,
-  makeRect,
   pageBottomFromEmrMaxX,
   type PageRect,
   type PageSize,
 } from './placement';
+import {normalizeLinkBridgeItem} from './protocol';
 import {
-  makeLinkLabel,
-  normalizeLinkBridgeItem,
-  type LinkBridgeItem,
-} from './protocol';
-import {deliverLink, LinkDeliveryError} from './delivery';
-
-const LINKBRIDGE_SERVICE_UUID = '7e57a001-6e88-4a5c-9f8b-7f9b46351a10';
-const LINKBRIDGE_URL_UUID = '7e57a002-6e88-4a5c-9f8b-7f9b46351a10';
-const LINKBRIDGE_METADATA_UUID = '7e57a003-6e88-4a5c-9f8b-7f9b46351a10';
-const LINKBRIDGE_ACK_UUID = '7e57a004-6e88-4a5c-9f8b-7f9b46351a10';
+  deliverLink,
+  drainQueue,
+  LinkDeliveryError,
+  recoveryMessage,
+  type DeliveryJournal,
+} from './delivery';
+import {
+  createPageSession,
+  type PageApi,
+  type PageElement,
+} from './pageSession';
+import {apiResult as getApiResult, requireTrueResult} from './apiResult';
 
 type ProbeModule = {
-  receiveItem(
-    serviceUuid: string,
-    urlCharacteristicUuid: string,
-    metadataCharacteristicUuid: string,
-    ackCharacteristicUuid: string,
-    timeoutMs: number,
-  ): Promise<{
+  receiveItem(timeoutMs: number): Promise<{
     version: number;
     id: string;
     url: string;
     title: string;
     createdAt: number;
+    remaining?: number;
+    /** Milliseconds from the start of the scan to each Bluetooth milestone. */
+    timing?: Record<string, number>;
     deviceName?: string;
     deviceAddress?: string;
     rssi: number;
     mtu: number;
     durationMs: number;
   }>;
-  hasReceipt(itemId: string): Promise<boolean>;
-  recordReceipt(itemId: string): Promise<boolean>;
+  isPaired(): Promise<boolean>;
+  savePairingCode(code: string): Promise<boolean>;
+  readJournal(itemId: string): Promise<string | null>;
+  beginJournal(encoded: string): Promise<boolean>;
+  completeJournal(itemId: string): Promise<boolean>;
+  measureLabel(
+    text: string,
+    fontSize: number,
+    maxWidth: number,
+  ): Promise<{label: string; width: number; height: number}>;
   acknowledgeItem(itemId: string): Promise<boolean>;
   cancelReceive(): Promise<boolean>;
 };
 
-const LinkBridgeProbe = NativeModules.LinkBridgeProbe as ProbeModule | undefined;
+const LinkBridgeProbe = NativeModules.LinkBridgeProbe as
+  | ProbeModule
+  | undefined;
+
+// After a save, the phone stops advertising the finished link and starts the
+// next one. Give it a moment so the scan finds the new item.
+const NEXT_ITEM_DELAY_MS = 600;
+const NEXT_ITEM_TIMEOUT_MS = 10000;
+const MAX_ITEMS_PER_OPEN = 25;
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 function formatError(error: unknown): string {
   if (error instanceof Error) {
@@ -69,61 +85,6 @@ function formatError(error: unknown): string {
   }
   return String(error);
 }
-
-function getApiResult<T>(response: unknown, operation: string): T {
-  const value = response as {
-    success?: boolean;
-    result?: T;
-    error?: {code?: number; message?: string};
-  } | null;
-  if (!value?.success) {
-    const detail = value?.error?.message ?? 'No result returned';
-    throw new Error(`${operation} failed: ${detail}`);
-  }
-  return value.result as T;
-}
-
-type PageElement = {
-  uuid?: string;
-  type?: number;
-  pageNum?: number;
-  numInPage?: number;
-  maxX?: number;
-  thickness?: number;
-  link?: {
-    category?: number;
-    X?: number;
-    Y?: number;
-    width?: number;
-    height?: number;
-    destPath?: string;
-    linkType?: number;
-  } | null;
-  title?: {X?: number; Y?: number; width?: number; height?: number} | null;
-  textBox?: {
-    textRect?: {left?: number; top?: number; right?: number; bottom?: number};
-  } | null;
-  picture?: {
-    rect?: {left?: number; top?: number; right?: number; bottom?: number};
-  } | null;
-  geometry?: {
-    points?: Array<{x?: number; y?: number}>;
-    ellipseCenterPoint?: {x?: number; y?: number} | null;
-    ellipseMajorAxisRadius?: number;
-    ellipseMinorAxisRadius?: number;
-  } | null;
-  fiveStar?: {points?: Array<{x?: number; y?: number}>} | null;
-  stroke?: {
-    points?: {
-      size(): Promise<number>;
-      getRange(
-        startIndex: number,
-        count: number,
-      ): Promise<Array<{x?: number; y?: number}>>;
-      clearCache?(): void;
-    };
-  } | null;
-};
 
 type Point = {x: number; y: number};
 
@@ -247,8 +208,7 @@ function getStaticElementBounds(
   }
 
   const geometryPoints = (element.geometry?.points ?? []).filter(
-    (point): point is Point =>
-      finiteNumber(point.x) && finiteNumber(point.y),
+    (point): point is Point => finiteNumber(point.x) && finiteNumber(point.y),
   );
   if (geometryPoints.length > 0) {
     return boundsFromPoints(geometryPoints);
@@ -342,167 +302,188 @@ async function getElementBounds(
   return {left: 0, top: 0, right: pageSize.width, bottom: pageSize.height};
 }
 
-async function insertItem(item: LinkBridgeItem): Promise<number> {
-  const {url} = item;
-  const label = makeLinkLabel(item.title, url);
-  const filePath = getApiResult<string>(
-    await PluginCommAPI.getCurrentFilePath(),
-    'Get current file',
-  );
-  const page = getApiResult<number>(
-    await PluginCommAPI.getCurrentPageNum(),
-    'Get current page',
-  );
-  const pageSize = getApiResult<{width: number; height: number}>(
-    await PluginFileAPI.getPageSize(filePath, page),
-    'Get page size',
-  );
-  const elements = getApiResult<PageElement[]>(
-    await PluginFileAPI.getElements(page, filePath),
-    'Read current page layout',
-  );
-
-  const linkSize = estimateLinkSize(label, pageSize);
-  const placementArea = getPagePlacementArea(pageSize);
-  const quickBottoms = elements.map(element =>
-    getQuickElementBottom(element, pageSize),
-  );
-  const allElementsMeasured = quickBottoms.every(
-    (bottom): bottom is number => bottom !== null,
-  );
-  const occupiedBottom = Math.max(
-    0,
-    ...quickBottoms.filter((bottom): bottom is number => bottom !== null),
-  );
-  const preferredTop = Math.max(placementArea.top, occupiedBottom + 18);
-
-  let linkRect: PageRect | null = null;
-  if (
-    allElementsMeasured &&
-    preferredTop + linkSize.height <= placementArea.bottom
-  ) {
-    linkRect = makeRect(placementArea.left, preferredTop, linkSize);
-  } else {
-    const elementBounds = await Promise.all(
-      elements.map(element => getElementBounds(element, pageSize)),
-    );
-    linkRect = findOpenPlacement(
-      pageSize,
-      linkSize,
-      elementBounds,
-      preferredTop,
-    );
-  }
-
-  if (!linkRect) {
-    throw new Error('No clear spot on this page is large enough for the link.');
-  }
-
-  const insertResult = await PluginNoteAPI.insertTextLink({
-    destPath: url,
-    destPage: 0,
-    style: 1,
-    linkType: 4,
-    rect: linkRect,
-    fontSize: LINK_FONT_SIZE,
-    fullText: label,
-    showText: label,
-    isItalic: 0,
-  });
-  getApiResult<number>(insertResult, 'Insert URL link');
-  getApiResult<boolean>(
-    await PluginNoteAPI.saveCurrentNote(),
-    'Save current note',
-  );
-
-  try {
-    const refreshedElements = getApiResult<PageElement[]>(
+/** The device calls behind the page session, kept here so it stays testable. */
+const pageApi: PageApi = {
+  currentDestination: async () => ({
+    filePath: getApiResult<string>(
+      await PluginCommAPI.getCurrentFilePath(),
+      'Get current file',
+    ),
+    page: getApiResult<number>(
+      await PluginCommAPI.getCurrentPageNum(),
+      'Get current page',
+    ),
+  }),
+  saveNote: async () =>
+    requireTrueResult(
+      await PluginNoteAPI.saveCurrentNote(),
+      'Save current note',
+    ),
+  readElements: async (filePath, page) =>
+    getApiResult<PageElement[]>(
       await PluginFileAPI.getElements(page, filePath),
-      'Read inserted link',
+      'Read saved page',
+    ),
+  readPageSize: async (filePath, page) =>
+    getApiResult<PageSize>(
+      await PluginFileAPI.getPageSize(filePath, page),
+      'Get page size',
+    ),
+  readElementNums: async (filePath, page) => {
+    const nums = getApiResult<unknown>(
+      await PluginFileAPI.getElementNumList(filePath, page),
+      'Read element list',
     );
-    const insertedLink = refreshedElements
-      .filter(
-        element =>
-          (element.link?.category ?? 0) === 0 &&
-          element.link?.linkType === 4 &&
-          element.link?.destPath === url,
-      )
-      .sort((a, b) => (b.numInPage ?? -1) - (a.numInPage ?? -1))[0]?.link;
-    const lassoRect = insertedLink
-      ? {
-          left: Math.max(0, (insertedLink.X ?? linkRect.left) - 8),
-          top: Math.max(0, (insertedLink.Y ?? linkRect.top) - 8),
-          right: Math.min(
-            pageSize.width,
-            (insertedLink.X ?? linkRect.left) +
-              (insertedLink.width ?? linkSize.width) +
-              8,
-          ),
-          bottom: Math.min(
-            pageSize.height,
-            (insertedLink.Y ?? linkRect.top) +
-              (insertedLink.height ?? linkSize.height) +
-              8,
-          ),
-        }
-      : linkRect;
+    return Array.isArray(nums) ? (nums as number[]) : null;
+  },
+  readElement: async (filePath, page, num) =>
+    getApiResult<PageElement | null>(
+      await PluginFileAPI.getElement(filePath, page, num),
+      'Read inserted link',
+    ),
+  measureLabel: async (text, fontSize, maxWidth) => {
+    if (!LinkBridgeProbe) {
+      throw new Error('Native text measurement is unavailable.');
+    }
+    return LinkBridgeProbe.measureLabel(text, fontSize, maxWidth);
+  },
+  insertTextLink: async link => {
+    getApiResult<number>(
+      await PluginNoteAPI.insertTextLink(link),
+      'Insert URL link',
+    );
+  },
+  select: async rect => {
     getApiResult<boolean>(
-      await PluginCommAPI.lassoElements(lassoRect),
+      await PluginCommAPI.lassoElements(rect),
       'Select inserted link',
     );
     getApiResult<boolean>(
       await PluginCommAPI.setLassoBoxState(0),
       'Show link selection',
     );
-  } catch (error) {
-    // The URL is already safely stored. Do not turn a selection failure into
-    // a retry that could insert a duplicate link.
-    console.warn('LinkBridge could not select the inserted link', error);
-  }
-  return page;
-}
+  },
+  staticBounds: getStaticElementBounds,
+  quickBottom: getQuickElementBottom,
+  exactBounds: getElementBounds,
+};
 
 function App(): React.JSX.Element {
   const [receiveStatus, setReceiveStatus] = useState('Receiving link…');
   const [resultTitle, setResultTitle] = useState('Receiving…');
   const [busy, setBusy] = useState(true);
+  const [needsPairing, setNeedsPairing] = useState(false);
+  const [pairingCode, setPairingCode] = useState('');
   const startedAutomatically = useRef(false);
+  const running = useRef(false);
+  const cancelled = useRef(false);
 
   const receiveAndInsertUrl = useCallback(async () => {
+    if (running.current) {
+      return;
+    }
     if (!LinkBridgeProbe) {
-      setReceiveStatus('LinkBridge Bluetooth support could not be loaded.');
+      setReceiveStatus('Inkhop Bluetooth support could not be loaded.');
       setBusy(false);
       return;
     }
+    running.current = true;
+    cancelled.current = false;
     setBusy(true);
     setResultTitle('Receiving…');
     setReceiveStatus('Receiving link…');
     let sessionOpen = false;
+    const progress = {delivered: 0, inserted: 0};
+    const pageSession = createPageSession(pageApi);
+    const assertActive = () => {
+      if (cancelled.current) {
+        throw new Error('Receiving was cancelled.');
+      }
+    };
     try {
-      const received = await LinkBridgeProbe.receiveItem(
-        LINKBRIDGE_SERVICE_UUID,
-        LINKBRIDGE_URL_UUID,
-        LINKBRIDGE_METADATA_UUID,
-        LINKBRIDGE_ACK_UUID,
-        15000,
-      );
-      sessionOpen = true;
-      const item = normalizeLinkBridgeItem(received);
-      const delivery = await deliverLink(item, {
-        hasReceipt: itemId => LinkBridgeProbe.hasReceipt(itemId),
-        insert: async linkItem => {
-          await insertItem(linkItem);
+      if (!(await LinkBridgeProbe.isPaired())) {
+        setNeedsPairing(true);
+        setResultTitle('Pair once');
+        setReceiveStatus(
+          'On your phone, tap Pair a Supernote. Enter its 32-character code here.',
+        );
+        return;
+      }
+      // One opening receives every link waiting on the phone, one secure
+      // session per link, until the phone reports none remaining.
+      await drainQueue(
+        async (index, remaining) => {
+          assertActive();
+          if (index > 0) {
+            setReceiveStatus(
+              `Saved ${index}. Receiving the next link (${remaining} waiting)…`,
+            );
+            await delay(NEXT_ITEM_DELAY_MS);
+            assertActive();
+          }
+          const receiveStarted = Date.now();
+          const received = await LinkBridgeProbe.receiveItem(
+            index === 0 ? 15000 : NEXT_ITEM_TIMEOUT_MS,
+          );
+          const receiveMs = Date.now() - receiveStarted;
+          sessionOpen = true;
+          const item = normalizeLinkBridgeItem(received);
+          const deliverStarted = Date.now();
+          let ackMs = 0;
+          const delivery = await deliverLink(item, {
+            readJournal: async itemId => {
+              const encoded = await LinkBridgeProbe.readJournal(itemId);
+              return encoded ? (JSON.parse(encoded) as DeliveryJournal) : null;
+            },
+            beginJournal: entry =>
+              LinkBridgeProbe.beginJournal(JSON.stringify(entry)),
+            completeJournal: itemId => LinkBridgeProbe.completeJournal(itemId),
+            inspect: pageSession.inspect,
+            insert: (linkItem, expected) =>
+              pageSession.insert(linkItem, expected, assertActive),
+            acknowledge: async itemId => {
+              const ackStarted = Date.now();
+              try {
+                return await LinkBridgeProbe.acknowledgeItem(itemId);
+              } finally {
+                ackMs = Date.now() - ackStarted;
+              }
+            },
+            assertActive,
+          });
+          sessionOpen = false;
+          // Durations and choices only, never URLs or titles.
+          console.log(
+            `InkhopTiming ${JSON.stringify({
+              link: index + 1,
+              receiveMs,
+              bluetooth: received.timing ?? null,
+              deliverMs: Date.now() - deliverStarted,
+              ackMs,
+              ...pageSession.takeTimings(),
+            })}`,
+          );
+          return {
+            inserted: delivery.inserted,
+            remaining:
+              typeof received.remaining === 'number' ? received.remaining : 0,
+          };
         },
-        recordReceipt: itemId => LinkBridgeProbe.recordReceipt(itemId),
-        acknowledge: itemId => LinkBridgeProbe.acknowledgeItem(itemId),
-      });
-      sessionOpen = false;
-      setResultTitle('Saved');
-      setReceiveStatus(
-        delivery.inserted
-          ? 'Link added, saved, and selected.'
-          : 'This retry was already saved. The phone outbox is now clear.',
+        MAX_ITEMS_PER_OPEN,
+        progress,
       );
+      // Select the last link once everything is saved, so it can be moved.
+      await pageSession.selectLastInserted();
+      setResultTitle('Saved');
+      if (progress.delivered > 1) {
+        setReceiveStatus(`${progress.inserted} links added and saved.`);
+      } else {
+        setReceiveStatus(
+          progress.inserted === 1
+            ? 'Link added, saved, and selected.'
+            : 'This retry was already saved. The phone outbox is now clear.',
+        );
+      }
       const closed = await PluginManager.closePluginView();
       if (!closed) {
         setReceiveStatus('Link saved. Close this panel to continue.');
@@ -515,10 +496,20 @@ function App(): React.JSX.Element {
           // Preserve the original, more useful failure below.
         }
       }
-      if (error instanceof LinkDeliveryError && error.linkSaved) {
-        setResultTitle('Link saved');
+      await pageSession.selectLastInserted();
+      if (error instanceof LinkDeliveryError) {
+        setResultTitle(
+          error.receiptSaved ? 'Link saved' : 'Delivery needs attention',
+        );
+        setReceiveStatus(`${recoveryMessage(error)} ${formatError(error)}`);
+      } else if (progress.delivered > 0) {
+        setResultTitle(
+          progress.delivered === 1
+            ? '1 link saved'
+            : `${progress.delivered} links saved`,
+        );
         setReceiveStatus(
-          `The note is safe, but the phone did not receive confirmation. Reopen LinkBridge to clear the queued retry. ${formatError(
+          `The next waiting link was not received. Tap Retry or reopen Inkhop to continue. ${formatError(
             error,
           )}`,
         );
@@ -527,6 +518,7 @@ function App(): React.JSX.Element {
         setReceiveStatus(formatError(error));
       }
     } finally {
+      running.current = false;
       setBusy(false);
     }
   }, []);
@@ -536,20 +528,47 @@ function App(): React.JSX.Element {
       startedAutomatically.current = true;
       receiveAndInsertUrl();
     }
+    return () => {
+      cancelled.current = true;
+      LinkBridgeProbe?.cancelReceive().catch(() => undefined);
+    };
   }, [receiveAndInsertUrl]);
+
+  const pairAndReceive = async () => {
+    if (!LinkBridgeProbe || busy) {
+      return;
+    }
+    try {
+      setBusy(true);
+      if (!(await LinkBridgeProbe.savePairingCode(pairingCode))) {
+        throw new Error('Pairing was not saved.');
+      }
+      setPairingCode('');
+      setNeedsPairing(false);
+      await receiveAndInsertUrl();
+    } catch (error) {
+      setReceiveStatus(formatError(error));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <View style={styles.screen}>
       <StatusBar barStyle="dark-content" backgroundColor="#ffffff" />
       <View style={styles.header}>
         <View>
-          <Text style={styles.title}>LinkBridge</Text>
+          <Text style={styles.title}>Inkhop</Text>
           <Text style={styles.subtitle}>Phone → note</Text>
         </View>
         <Pressable
           accessibilityRole="button"
           style={styles.closeButton}
-          onPress={() => PluginManager.closePluginView()}>
+          onPress={async () => {
+            cancelled.current = true;
+            await LinkBridgeProbe?.cancelReceive();
+            await PluginManager.closePluginView();
+          }}>
           <Text style={styles.closeText}>Close</Text>
         </Pressable>
       </View>
@@ -560,12 +579,37 @@ function App(): React.JSX.Element {
             {busy ? 'Receiving…' : resultTitle}
           </Text>
           <Text style={styles.result}>{receiveStatus}</Text>
+          {needsPairing && (
+            <TextInput
+              accessibilityLabel="Phone pairing code"
+              value={pairingCode}
+              onChangeText={setPairingCode}
+              placeholder="ABCD-1234-… (code from your phone)"
+              autoCapitalize="characters"
+              autoCorrect={false}
+              style={styles.pairingInput}
+            />
+          )}
           {!busy && (
             <Pressable
               accessibilityRole="button"
-              onPress={receiveAndInsertUrl}
+              onPress={needsPairing ? pairAndReceive : receiveAndInsertUrl}
               style={styles.action}>
-              <Text style={styles.actionText}>Retry</Text>
+              <Text style={styles.actionText}>
+                {needsPairing ? 'Pair and receive' : 'Retry'}
+              </Text>
+            </Pressable>
+          )}
+          {!busy && !needsPairing && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                setNeedsPairing(true);
+                setReceiveStatus(
+                  'Enter the new pairing code from your phone. This replaces the current pairing.',
+                );
+              }}>
+              <Text style={styles.result}>Change paired phone</Text>
             </Pressable>
           )}
         </View>
@@ -575,6 +619,14 @@ function App(): React.JSX.Element {
 }
 
 const styles = StyleSheet.create({
+  pairingInput: {
+    borderWidth: 2,
+    borderColor: '#111111',
+    color: '#111111',
+    padding: 12,
+    fontSize: 18,
+    marginBottom: 16,
+  },
   screen: {
     flex: 1,
     backgroundColor: '#ffffff',
