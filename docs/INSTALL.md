@@ -2,7 +2,8 @@
 
 The public 0.5.0 release and the current candidate differ. **0.6.0 and later require
 updating both the phone and Supernote**, followed by one-time code pairing. The
-candidate is not yet physically validated or published; do not mix it with a 0.5.x peer.
+candidate (0.8.0) has been used on a Pixel 11 Pro Fold and a Nomad, but it is not
+published and its release checks are still open. Do not mix it with a 0.5.x peer.
 
 Inkhop has three parts: the Android phone app, the Supernote plugin, and a companion plugin for the Supernote Obsidian plugin.
 

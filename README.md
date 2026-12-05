@@ -10,11 +10,13 @@ The received URL is saved as a native external link inside the `.note` file. Whe
 ## Current status
 
 The published **0.5.0 beta** was physically tested on a Nomad and Android phone.
-The working tree now contains an **unpublished 0.7.0 candidate**. It combines the
-0.6.0 review fixes below (installed on a Pixel and Nomad in September 2026 but never
-published) with receiving every waiting link in one opening, the Obsidian companion
-plugin, and the rename from LinkBridge to Inkhop. It still needs a fresh on-device
-test before release.
+The main branch now holds an **unpublished 0.8.0 candidate**. It combines the 0.6.0
+review fixes below with receiving every waiting link in one opening, the Obsidian
+companion plugin, the rename from LinkBridge to Inkhop, and a much faster receive.
+Pairing, author and title labels, single links and several queued links were used on
+a Pixel 11 Pro Fold and a Nomad in December 2026. The security and recovery checks in
+[docs/PUBLIC-BETA-CHECKLIST.md](docs/PUBLIC-BETA-CHECKLIST.md) are still open, so it
+is not published yet.
 
 Current candidate features:
 
@@ -35,7 +37,10 @@ Current candidate features:
 
 The 0.5.0 phone-to-Nomad transfer was tested without a shared network. Its physical
 round trip took about 2.8 seconds; that timing does not cover the later metadata
-lookup or secure handshake.
+lookup or secure handshake. With 0.8.0 on the same devices, a link was saved about two
+seconds after opening the plugin on a nearly empty page and about three on a full
+handwritten page. The measurements are in
+[docs/PERFORMANCE-NOTES.md](docs/PERFORMANCE-NOTES.md).
 
 ## Everyday workflow
 
