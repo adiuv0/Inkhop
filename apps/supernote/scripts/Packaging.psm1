@@ -23,6 +23,9 @@ function Assert-PluginStage {
         $config.reactPackages -notcontains 'com.linkbridgesupernote.LinkBridgeProbePackage') {
         throw 'Plugin configuration does not identify the required Inkhop native module.'
     }
+    foreach ($permission in @('plugin.permission.FILE:READ', 'plugin.permission.FILE:WRITE')) {
+        if ($config.'uses-permissions' -notcontains $permission) { throw "Plugin configuration does not declare $permission." }
+    }
     $apk = [IO.Compression.ZipFile]::OpenRead((Join-Path $Stage 'app.npk'))
     try {
         if (-not $apk.GetEntry('AndroidManifest.xml') -or -not $apk.GetEntry('classes.dex')) {
@@ -30,13 +33,22 @@ function Assert-PluginStage {
         }
         $hasModule = $false
         $hasSecurity = $false
+        # The firmware supplies these classes. Current firmware has Title; the
+        # preview firmware of spring 2026 had TitleTrail. A package built for the
+        # wrong one looks fine until it fails to load on the device.
+        $hostClasses = 'Lcom/ratta/supernote/plugincommon/data/common/trail/'
+        $usesCurrentHost = $false
+        $usesPreviewHost = $false
         foreach ($dex in $apk.Entries | Where-Object FullName -Match '^classes\d*\.dex$') {
             $reader = [IO.StreamReader]::new($dex.Open(), [Text.Encoding]::GetEncoding(28591))
             try { $contents = $reader.ReadToEnd() } finally { $reader.Dispose() }
             $hasModule = $hasModule -or $contents.Contains('Lcom/linkbridgesupernote/LinkBridgeProbeModule;')
             $hasSecurity = $hasSecurity -or $contents.Contains('Lcom/linkbridge/protocol/SecureChannel;')
+            $usesCurrentHost = $usesCurrentHost -or $contents.Contains($hostClasses + 'Title;')
+            $usesPreviewHost = $usesPreviewHost -or $contents.Contains($hostClasses + 'TitleTrail;')
         }
         if (-not $hasModule -or -not $hasSecurity) { throw 'Native package lacks the receiver or secure protocol classes.' }
+        if (-not $usesCurrentHost -or $usesPreviewHost) { throw 'Native package was not built for current Supernote firmware. Run npm ci, then build again.' }
     } finally { $apk.Dispose() }
 }
 
