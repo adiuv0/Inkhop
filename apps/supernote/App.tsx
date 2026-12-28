@@ -15,14 +15,9 @@ import {
   PluginNoteAPI,
   PointUtils,
 } from 'sn-plugin-lib';
-import {
-  addEmrExtremes,
-  emptyEmrExtremes,
-  emrExtremesToPage,
-  pageBottomFromEmrMaxX,
-  type PageRect,
-  type PageSize,
-} from './placement';
+import type {PageSize} from './placement';
+import {createElementBounds} from './elementBounds';
+import {requestNoteAccess} from './permissions';
 import {normalizeLinkBridgeItem} from './protocol';
 import {
   deliverLink,
@@ -63,6 +58,7 @@ type ProbeModule = {
   readJournal(itemId: string): Promise<string | null>;
   beginJournal(encoded: string): Promise<boolean>;
   completeJournal(itemId: string): Promise<boolean>;
+  abandonJournal(itemId: string): Promise<boolean>;
   measureLabel(
     text: string,
     fontSize: number,
@@ -89,221 +85,6 @@ function formatError(error: unknown): string {
     return error.message;
   }
   return String(error);
-}
-
-type Point = {x: number; y: number};
-
-function finiteNumber(value: unknown): value is number {
-  return typeof value === 'number' && Number.isFinite(value);
-}
-
-function boundsFromPoints(points: Point[]): PageRect | null {
-  if (points.length === 0) {
-    return null;
-  }
-  const left = Math.min(...points.map(point => point.x));
-  const top = Math.min(...points.map(point => point.y));
-  return {
-    left,
-    top,
-    right: Math.max(left + 1, ...points.map(point => point.x)),
-    bottom: Math.max(top + 1, ...points.map(point => point.y)),
-  };
-}
-
-function androidPoint(
-  point: {x?: number; y?: number},
-  pageSize: PageSize,
-): Point | null {
-  if (!finiteNumber(point.x) || !finiteNumber(point.y)) {
-    return null;
-  }
-  try {
-    return PointUtils.emrPoint2Android(
-      {x: Math.round(point.x), y: Math.round(point.y)},
-      pageSize,
-    );
-  } catch {
-    return null;
-  }
-}
-
-function emrRectToAndroid(
-  rect: {left?: number; top?: number; right?: number; bottom?: number},
-  pageSize: PageSize,
-): PageRect | null {
-  if (
-    !finiteNumber(rect.left) ||
-    !finiteNumber(rect.top) ||
-    !finiteNumber(rect.right) ||
-    !finiteNumber(rect.bottom)
-  ) {
-    return null;
-  }
-  const corners = [
-    androidPoint({x: rect.left, y: rect.top}, pageSize),
-    androidPoint({x: rect.left, y: rect.bottom}, pageSize),
-    androidPoint({x: rect.right, y: rect.top}, pageSize),
-    androidPoint({x: rect.right, y: rect.bottom}, pageSize),
-  ].filter((point): point is Point => point !== null);
-  return boundsFromPoints(corners);
-}
-
-function getStaticElementBounds(
-  element: PageElement,
-  pageSize: PageSize,
-): PageRect | null {
-  const link = element.link;
-  if (
-    link &&
-    finiteNumber(link.X) &&
-    finiteNumber(link.Y) &&
-    finiteNumber(link.width) &&
-    finiteNumber(link.height) &&
-    link.width > 0 &&
-    link.height > 0
-  ) {
-    return {
-      left: link.X,
-      top: link.Y,
-      right: link.X + link.width,
-      bottom: link.Y + link.height,
-    };
-  }
-
-  const title = element.title;
-  if (
-    title &&
-    finiteNumber(title.X) &&
-    finiteNumber(title.Y) &&
-    finiteNumber(title.width) &&
-    finiteNumber(title.height) &&
-    title.width > 0 &&
-    title.height > 0
-  ) {
-    return {
-      left: title.X,
-      top: title.Y,
-      right: title.X + title.width,
-      bottom: title.Y + title.height,
-    };
-  }
-
-  const textRect = element.textBox?.textRect;
-  if (
-    textRect &&
-    finiteNumber(textRect.left) &&
-    finiteNumber(textRect.top) &&
-    finiteNumber(textRect.right) &&
-    finiteNumber(textRect.bottom) &&
-    textRect.right > textRect.left &&
-    textRect.bottom > textRect.top
-  ) {
-    return {
-      left: textRect.left,
-      top: textRect.top,
-      right: textRect.right,
-      bottom: textRect.bottom,
-    };
-  }
-
-  const pictureRect = element.picture?.rect;
-  if (pictureRect) {
-    return emrRectToAndroid(pictureRect, pageSize);
-  }
-
-  const geometryPoints = (element.geometry?.points ?? []).filter(
-    (point): point is Point => finiteNumber(point.x) && finiteNumber(point.y),
-  );
-  if (geometryPoints.length > 0) {
-    return boundsFromPoints(geometryPoints);
-  }
-
-  const ellipse = element.geometry?.ellipseCenterPoint;
-  if (ellipse && finiteNumber(ellipse.x) && finiteNumber(ellipse.y)) {
-    const radius = Math.max(
-      element.geometry?.ellipseMajorAxisRadius ?? 0,
-      element.geometry?.ellipseMinorAxisRadius ?? 0,
-    );
-    return {
-      left: ellipse.x - radius,
-      top: ellipse.y - radius,
-      right: ellipse.x + radius,
-      bottom: ellipse.y + radius,
-    };
-  }
-
-  const starPoints = (element.fiveStar?.points ?? [])
-    .map(point => androidPoint(point, pageSize))
-    .filter((point): point is Point => point !== null);
-  if (starPoints.length > 0) {
-    return boundsFromPoints(starPoints);
-  }
-
-  return null;
-}
-
-function getQuickElementBottom(
-  element: PageElement,
-  pageSize: PageSize,
-): number | null {
-  const staticBounds = getStaticElementBounds(element, pageSize);
-  if (staticBounds) {
-    return staticBounds.bottom;
-  }
-
-  // Handwriting uses EMR pen coordinates. EMR X maps to the page's vertical
-  // screen axis, so maxX—not maxY—is the reliable bottom edge.
-  if (finiteNumber(element.maxX) && element.maxX >= 0) {
-    return pageBottomFromEmrMaxX(element.maxX, pageSize, androidPoint);
-  }
-
-  return null;
-}
-
-async function getElementBounds(
-  element: PageElement,
-  pageSize: PageSize,
-): Promise<PageRect> {
-  const staticBounds = getStaticElementBounds(element, pageSize);
-  if (staticBounds) {
-    return staticBounds;
-  }
-
-  const strokePoints = element.stroke?.points;
-  if (strokePoints) {
-    try {
-      const count = await strokePoints.size();
-      // The EMR-to-page mapping only scales, swaps and mirrors the axes, so
-      // the page bounds are those of the converted EMR extremes. Converting
-      // two corners instead of every point skips hundreds of validated
-      // conversions per stroke.
-      const extremes = emptyEmrExtremes();
-      for (let index = 0; index < count; index += 512) {
-        const points = await strokePoints.getRange(
-          index,
-          Math.min(512, count - index),
-        );
-        addEmrExtremes(extremes, points);
-      }
-      const bounds = emrExtremesToPage(extremes, pageSize, androidPoint);
-      if (bounds) {
-        return bounds;
-      }
-    } catch {
-      // Fall through to the conservative element-level boundary below.
-    } finally {
-      strokePoints.clearCache?.();
-    }
-  }
-
-  const bottom = getQuickElementBottom(element, pageSize);
-  if (bottom !== null) {
-    return {left: 0, top: 0, right: pageSize.width, bottom};
-  }
-
-  // A future element the SDK cannot describe is treated conservatively.
-  return {left: 0, top: 0, right: pageSize.width, bottom: pageSize.height};
 }
 
 /** The device calls behind the page session, kept here so it stays testable. */
@@ -367,9 +148,7 @@ const pageApi: PageApi = {
       'Show link selection',
     );
   },
-  staticBounds: getStaticElementBounds,
-  quickBottom: getQuickElementBottom,
-  exactBounds: getElementBounds,
+  ...createElementBounds(PointUtils.emrPoint2Android),
 };
 
 function App(): React.JSX.Element {
@@ -378,6 +157,8 @@ function App(): React.JSX.Element {
   const [busy, setBusy] = useState(true);
   const [needsPairing, setNeedsPairing] = useState(false);
   const [pairingCode, setPairingCode] = useState('');
+  /** A link tied to another page by an interrupted delivery. */
+  const [elsewhereId, setElsewhereId] = useState<string | null>(null);
   const startedAutomatically = useRef(false);
   const running = useRef(false);
   const cancelled = useRef(false);
@@ -394,6 +175,7 @@ function App(): React.JSX.Element {
     running.current = true;
     cancelled.current = false;
     setBusy(true);
+    setElsewhereId(null);
     setResultTitle('Receiving…');
     setReceiveStatus('Receiving link…');
     let sessionOpen = false;
@@ -410,6 +192,13 @@ function App(): React.JSX.Element {
         setResultTitle('Pair once');
         setReceiveStatus(
           'On your phone, tap Pair a Supernote. Enter its 32-character code here.',
+        );
+        return;
+      }
+      if (!(await requestNoteAccess(PluginManager))) {
+        setResultTitle('Allow note access');
+        setReceiveStatus(
+          'Inkhop needs to read the open note and save the link in it. Tap Retry and allow both requests. The link is still on the phone.',
         );
         return;
       }
@@ -447,7 +236,9 @@ function App(): React.JSX.Element {
             beginJournal: entry =>
               LinkBridgeProbe.beginJournal(JSON.stringify(entry)),
             completeJournal: itemId => LinkBridgeProbe.completeJournal(itemId),
+            abandonJournal: itemId => LinkBridgeProbe.abandonJournal(itemId),
             inspect: pageSession.inspect,
+            place: pageSession.place,
             insert: (linkItem, expected) =>
               pageSession.insert(linkItem, expected, assertActive),
             acknowledge: async itemId => {
@@ -515,7 +306,12 @@ function App(): React.JSX.Element {
         setResultTitle(
           error.receiptSaved ? 'Link saved' : 'Delivery needs attention',
         );
-        setReceiveStatus(`${recoveryMessage(error)} ${formatError(error)}`);
+        setElsewhereId(error.elsewhere?.id ?? null);
+        setReceiveStatus(
+          error.elsewhere
+            ? recoveryMessage(error)
+            : `${recoveryMessage(error)} ${formatError(error)}`,
+        );
       } else if (progress.delivered > 0) {
         setResultTitle(
           progress.delivered === 1
@@ -559,6 +355,23 @@ function App(): React.JSX.Element {
       }
       setPairingCode('');
       setNeedsPairing(false);
+      await receiveAndInsertUrl();
+    } catch (error) {
+      setReceiveStatus(formatError(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addToThisPage = async () => {
+    if (!LinkBridgeProbe || busy || !elsewhereId) {
+      return;
+    }
+    try {
+      setBusy(true);
+      if (!(await LinkBridgeProbe.abandonJournal(elsewhereId))) {
+        throw new Error('Could not start this link over. Try again.');
+      }
       await receiveAndInsertUrl();
     } catch (error) {
       setReceiveStatus(formatError(error));
@@ -612,6 +425,14 @@ function App(): React.JSX.Element {
               <Text style={styles.actionText}>
                 {needsPairing ? 'Pair and receive' : 'Retry'}
               </Text>
+            </Pressable>
+          )}
+          {!busy && !needsPairing && elsewhereId && (
+            <Pressable
+              accessibilityRole="button"
+              onPress={addToThisPage}
+              style={styles.action}>
+              <Text style={styles.actionText}>Add to this page instead</Text>
             </Pressable>
           )}
           {!busy && !needsPairing && (

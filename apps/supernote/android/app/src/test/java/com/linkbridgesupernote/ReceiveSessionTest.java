@@ -261,6 +261,17 @@ public class ReceiveSessionTest {
         assertNull(field(current, "stream"));
     }
 
+    @Test public void unusableAddressIsReportedAsSuchAndNotAsAPairingProblem() throws Exception {
+        Promise promise = mock(Promise.class);
+        Object current = session(promise);
+        set(current, "metadata", new org.json.JSONObject().put("v", 2).put("id", "one"));
+        Method deliver = sessionClass.getDeclaredMethod("deliver", byte[].class);
+        deliver.setAccessible(true);
+        deliver.invoke(current, (Object) "https://example.com/a b".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        verify(promise).reject(eq("invalid_address"), contains("correct or discard that link"));
+        assertNull(field(module, "session"));
+    }
+
     private interface Check { boolean ready() throws Exception; }
 
     /** Runs main-looper work posted by the channel's own threads until the condition holds. */
