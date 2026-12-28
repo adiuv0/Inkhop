@@ -32,7 +32,9 @@ destination `.note` file, as intended, and is later transferred by the user's
 existing Partner-app workflow. Queue, journal, and notes rely on device/storage
 protection; Inkhop does not add encryption at rest to these contents.
 
-Release packaging removes an upstream Supernote SDK debug statement that would otherwise print API parameters such as URLs, titles, and note paths to the device log.
+Since 0.8.1, the Supernote plugin asks for permission to read and write files, which current firmware requires. It uses them only for the note that is open.
+
+Release packaging removes an upstream Supernote SDK debug statement that would otherwise print API parameters such as URLs, titles, and note paths to the device log. The SDK used since 0.8.1 no longer has it, and the packaging step stays as a safeguard.
 
 ## The earlier 0.5.0 beta
 
