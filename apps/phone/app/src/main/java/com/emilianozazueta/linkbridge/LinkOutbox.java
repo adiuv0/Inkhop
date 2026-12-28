@@ -24,9 +24,10 @@ final class LinkOutbox {
         return deserialize(preferences.getString(ITEMS_KEY, "[]"));
     }
 
-    synchronized LinkItem latest() {
+    /** The next link to send. Links go out in the order they were added. */
+    synchronized LinkItem next() {
         List<LinkItem> items = all();
-        return items.isEmpty() ? null : items.get(items.size() - 1);
+        return items.isEmpty() ? null : items.get(0);
     }
 
     synchronized int count() {
@@ -37,9 +38,15 @@ final class LinkOutbox {
         return count() >= MAX_ITEMS;
     }
 
+    /** Adds a link at the end, or updates it where it is when it is already queued. */
     synchronized boolean enqueue(LinkItem item) {
         List<LinkItem> items = all();
-        items.removeIf(existing -> existing.id.equals(item.id));
+        for (int index = 0; index < items.size(); index++) {
+            if (items.get(index).id.equals(item.id)) {
+                items.set(index, item);
+                return save(items);
+            }
+        }
         if (items.size() >= MAX_ITEMS) return false;
         items.add(item);
         return save(items);

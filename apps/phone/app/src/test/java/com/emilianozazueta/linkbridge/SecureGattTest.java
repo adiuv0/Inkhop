@@ -119,6 +119,42 @@ public class SecureGattTest {
         assertEquals(1, outbox.count());
     }
 
+    @Test public void queuedLinksAreServedInTheOrderTheyWereShared() throws Exception {
+        MainActivity activity = controller.get();
+        activity.getSharedPreferences("linkbridge-pairing-v2", 0).edit().putString("wrapped", "test").commit();
+        set(activity, "adapter", null);
+        assertTrue(outbox.enqueue(LinkItem.create("https://example.com/second", "Second headline")));
+        assertTrue(outbox.enqueue(LinkItem.create("https://example.com/third", "Third headline")));
+
+        SecureChannel first = handshake(1);
+        write(SecureChannel.ACK, 4, first.seal("supernote/ack", ack()));
+        shadowOf(getMainLooper()).idle();
+
+        SecureChannel second = handshake(10);
+        String metadata = new String(second.open("phone/metadata", response(read(SecureChannel.METADATA, 12), 12)), StandardCharsets.UTF_8);
+        assertTrue(metadata, metadata.contains("Second headline"));
+    }
+
+    @Test public void linkOnItsWayIsShownUnlessTheFieldsHoldAnEdit() throws Exception {
+        MainActivity activity = controller.get();
+        LinkItem shared = LinkItem.create("https://example.com/second", "Second headline");
+        assertTrue(outbox.enqueue(shared));
+        Method show = MainActivity.class.getDeclaredMethod("showItem", LinkItem.class); show.setAccessible(true);
+        Field title = MainActivity.class.getDeclaredField("titleInput"); title.setAccessible(true);
+        android.widget.EditText field = (android.widget.EditText) title.get(activity);
+
+        show.invoke(activity, shared);
+        field.setText("Half-typed label");
+        handshake(1);
+        assertEquals("Half-typed label", field.getText().toString());
+        callback.onConnectionStateChange(device, 0, BluetoothProfile.STATE_DISCONNECTED);
+        shadowOf(getMainLooper()).idle();
+
+        show.invoke(activity, shared);
+        handshake(10);
+        assertEquals("Author, Title", field.getText().toString());
+    }
+
     private SecureChannel handshake(int firstId) throws Exception {
         byte[] challenge = response(read(SecureChannel.CHALLENGE, firstId), firstId);
         byte[] nonce = SecureChannel.randomBytes(32);

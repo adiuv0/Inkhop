@@ -141,7 +141,7 @@ public class SecureStreamTest {
         assertEquals(generation, field.getLong(activity));
         assertSame(constant("STREAM_WAIT"), challenge());
 
-        set("activeItem", outbox.latest());
+        set("activeItem", outbox.next());
         byte[] nextChallenge = challenge();
         assertEquals(33, nextChallenge.length);
         // The finished session's proof does not unlock the next link.

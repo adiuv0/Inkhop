@@ -65,9 +65,9 @@ public final class MainActivityTest {
     @Test public void fetchedTitlePersistsWithSameIdAndExactUrl() throws Exception {
         LinkItem item = queue();
         resolve(item, "Real headline", (long)get("titleGeneration"));
-        assertEquals(item.id, outbox.latest().id);
-        assertEquals(item.url, outbox.latest().url);
-        assertEquals("Real headline", outbox.latest().title);
+        assertEquals(item.id, outbox.next().id);
+        assertEquals(item.url, outbox.next().url);
+        assertEquals("Real headline", outbox.next().title);
         assertEquals(1, outbox.count());
     }
     @Test public void automaticShareAddsAuthorEvenWhenShareAlreadySuppliesTitle() throws Exception {
@@ -76,16 +76,16 @@ public final class MainActivityTest {
         invoke("showItem", new Class<?>[]{LinkItem.class}, item);
         invoke("finishTitleLookup", new Class<?>[]{LinkItem.class, String.class, long.class, boolean.class},
             item, "Bentham's Bulldog, Insects Matter More Than People", (long)get("titleGeneration"), true);
-        assertEquals("Bentham's Bulldog, Insects Matter More Than People", outbox.latest().title);
-        assertEquals(item.url, outbox.latest().url);
-        assertEquals(item.id, outbox.latest().id);
+        assertEquals("Bentham's Bulldog, Insects Matter More Than People", outbox.next().title);
+        assertEquals(item.url, outbox.next().url);
+        assertEquals(item.id, outbox.next().id);
     }
     @Test public void timeoutUsesSlugAndLateResultCannotOverwriteIt() throws Exception {
         LinkItem item = queue();
         long generation = (long)get("titleGeneration");
         resolve(item, "", generation);
         resolve(item, "Late title", generation);
-        assertEquals("real headline", outbox.latest().title);
+        assertEquals("real headline", outbox.next().title);
     }
     @Test public void titleEditsAreNeverOverwrittenOrSentAutomatically() throws Exception {
         LinkItem item = queue();
@@ -93,19 +93,19 @@ public final class MainActivityTest {
         resolve(item, "Fetched title", (long)get("titleGeneration"));
         assertEquals("My label", ((EditText)get("titleInput")).getText().toString());
         assertNull(get("activeItem"));
-        assertEquals("open.substack.com", outbox.latest().title);
+        assertEquals("open.substack.com", outbox.next().title);
     }
     @Test public void urlEditsCancelAutomaticSend() throws Exception {
         LinkItem item = queue();
         ((EditText)get("urlInput")).setText("https://other.test/");
         resolve(item, "Fetched title", (long)get("titleGeneration"));
         assertNull(get("activeItem"));
-        assertEquals(item.url, outbox.latest().url);
+        assertEquals(item.url, outbox.next().url);
     }
     @Test public void discardPreventsLateLookupFromResurrectingItem() throws Exception {
         LinkItem item = queue();
         long generation = (long)get("titleGeneration");
-        invoke("discardLatest", new Class<?>[]{});
+        invoke("discardShown", new Class<?>[]{});
         resolve(item, "Late title", generation);
         assertEquals(0, outbox.count());
     }
@@ -115,7 +115,7 @@ public final class MainActivityTest {
         invoke("stopSending", new Class<?>[]{String.class}, "Stopped");
         resolve(item, "Late title", generation);
         assertNull(get("activeItem"));
-        assertEquals(item.title, outbox.latest().title);
+        assertEquals(item.title, outbox.next().title);
     }
     @Test public void staleBluetoothCallbacksDoNotChangeCurrentState() throws Exception {
         long generation = (long)get("transportGeneration");
@@ -188,6 +188,77 @@ public final class MainActivityTest {
         assertEquals("Resumed headline", ((EditText)get("titleInput")).getText().toString());
         assertTrue(((TextView)get("status")).getText().toString().startsWith("Pair once first"));
         assertEquals(2, new LinkOutbox(activity).count());
+    }
+    private void send(String title, String url) throws Exception {
+        ((EditText)get("titleInput")).setText(title);
+        ((EditText)get("urlInput")).setText(url);
+        invoke("sendFromFields", new Class<?>[]{});
+    }
+    private void share(String title, String url) {
+        controller.newIntent(new Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, url).putExtra(Intent.EXTRA_SUBJECT, title));
+    }
+    @Test public void editedLabelRenamesTheQueuedLinkInsteadOfAddingAnother() throws Exception {
+        LinkItem item = LinkItem.create("https://example.com/article", "Shared headline");
+        assertTrue(outbox.enqueue(item));
+        invoke("showItem", new Class<?>[]{LinkItem.class}, item);
+        send("My label", item.url);
+        assertEquals(1, outbox.count());
+        assertEquals(item.id, outbox.next().id);
+        assertEquals("My label", outbox.next().title);
+    }
+    @Test public void anotherAddressIsAnotherLink() throws Exception {
+        LinkItem item = LinkItem.create("https://example.com/article", "Shared headline");
+        assertTrue(outbox.enqueue(item));
+        invoke("showItem", new Class<?>[]{LinkItem.class}, item);
+        send("Other headline", "https://example.com/other");
+        assertEquals(2, outbox.count());
+        assertEquals(item.id, outbox.next().id);
+    }
+    @Test public void queuedAddressThatCanNeverBeSentIsCorrectedInPlace() throws Exception {
+        LinkItem broken = LinkItem.create("https://example.com/a b", "Typed headline");
+        assertTrue(outbox.enqueue(broken));
+        invoke("showItem", new Class<?>[]{LinkItem.class}, broken);
+        send("Typed headline", broken.url);
+        assertTrue(((TextView)get("status")).getText().toString().contains("space or line break"));
+        send("Typed headline", "https://example.com/a-b");
+        assertEquals(1, outbox.count());
+        assertEquals(broken.id, outbox.next().id);
+        assertEquals("https://example.com/a-b", outbox.next().url);
+    }
+    // Without the Android 12 Bluetooth permission the app keeps the link it is about to send.
+    @Test @Config(sdk = 35) public void olderLinkIsSentFirstWhileTheNewOneStaysEditable() throws Exception {
+        ((android.widget.CheckBox)get("fetchTitles")).setChecked(false);
+        Field field = MainActivity.class.getDeclaredField("pairing");
+        field.setAccessible(true);
+        com.linkbridge.storage.PairingStore paired = org.mockito.Mockito.mock(com.linkbridge.storage.PairingStore.class);
+        org.mockito.Mockito.when(paired.configured()).thenReturn(true);
+        field.set(activity, paired);
+
+        assertTrue(outbox.enqueue(LinkItem.create("https://example.com/first", "First headline")));
+        share("Second headline", "https://example.com/second");
+
+        assertEquals("https://example.com/first", ((LinkItem)get("pendingPermissionItem")).url);
+        assertEquals("Second headline", ((EditText)get("titleInput")).getText().toString());
+        send("My label", "https://example.com/second");
+        assertEquals(2, outbox.count());
+        assertEquals("My label", outbox.all().get(1).title);
+        // Discard takes the link on screen, not the one being sent.
+        invoke("discardShown", new Class<?>[]{});
+        assertEquals(1, outbox.count());
+        assertEquals("https://example.com/first", outbox.next().url);
+        assertEquals("First headline", ((EditText)get("titleInput")).getText().toString());
+    }
+    @Test public void sharedAddressesThatBrowsersOpenAreQueuedUnchanged() throws Exception {
+        ((android.widget.CheckBox)get("fetchTitles")).setChecked(false);
+        String[] urls = {"https://example.com/a|b", "https://example.com/{id}?q=100%", "https://example.com/a^b#x#y"};
+        for (String url : urls) share("Headline", url);
+        assertEquals(3, outbox.count());
+        for (int i = 0; i < urls.length; i++) assertEquals(urls[i], outbox.all().get(i).url);
+    }
+    @Test public void wideSpaceEndsASharedAddress() {
+        assertEquals("https://example.com/a", MainActivity.extractUrl("https://example.com/a\u3000Headline"));
+        assertEquals("https://example.com/a", MainActivity.extractUrl("Headline https://example.com/a\u00a0- App"));
     }
     @Test public void sharingPreservesSignificantTrailingUrlPunctuation() {
         for (String suffix : new String[]{"?", "!", ";", ",", "."}) {

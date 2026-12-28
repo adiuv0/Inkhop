@@ -3,10 +3,9 @@ package com.emilianozazueta.linkbridge;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
 import java.util.UUID;
+import com.linkbridge.protocol.WebAddress;
 
 final class LinkItem {
     static final int PROTOCOL_VERSION = 2;
@@ -89,13 +88,8 @@ final class LinkItem {
         String cleaned = rawTitle == null ? "" : rawTitle.replaceAll("\\s+", " ").trim();
         if (cleaned.equals(url)) cleaned = "";
         if (cleaned.isEmpty()) {
-            try {
-                String host = URI.create(url).getHost();
-                if (host != null && !host.isEmpty()) {
-                    cleaned = host.toLowerCase(Locale.ROOT).replaceFirst("^www\\.", "");
-                }
-            } catch (IllegalArgumentException ignored) {
-            }
+            String host = WebAddress.host(url);
+            if (host != null) cleaned = host.replaceFirst("^www\\.", "");
         }
         if (cleaned.isEmpty()) cleaned = "Web link";
         int codePoints = cleaned.codePointCount(0, cleaned.length());

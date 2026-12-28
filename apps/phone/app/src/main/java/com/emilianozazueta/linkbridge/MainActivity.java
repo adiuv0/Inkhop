@@ -47,12 +47,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import com.linkbridge.protocol.SecureChannel;
 import com.linkbridge.protocol.StreamFrames;
+import com.linkbridge.protocol.WebAddress;
 import com.linkbridge.storage.PairingStore;
 
 public final class MainActivity extends Activity {
     private static final int PERMISSION_REQUEST = 701;
     private static final String STATE_ACTIVE_ITEM_ID = "activeItemId";
-    private static final Pattern HTTP_URL = Pattern.compile("https?://\\S+");
+    private static final String STATE_SHOWN_ITEM_ID = "shownItemId";
+    // \p{Z} ends the address at the wide and no-break spaces that \S lets through.
+    private static final Pattern HTTP_URL = Pattern.compile("https?://[^\\s\\p{Z}]+");
 
     public static final UUID SERVICE_UUID = SecureChannel.SERVICE;
     public static final UUID URL_UUID = SecureChannel.URL_FIRST;
@@ -68,6 +71,9 @@ public final class MainActivity extends Activity {
     private BluetoothLeAdvertiser advertiser;
     private LinkOutbox outbox;
     private LinkItem activeItem;
+    // The link in the text fields. A link just shared stays there while older
+    // ones go out first, so this is not always the one being sent.
+    private LinkItem shownItem;
     private LinkItem pendingPermissionItem;
     private CheckBox fetchTitles;
     private final ExecutorService titleExecutor = Executors.newSingleThreadExecutor();
@@ -105,7 +111,7 @@ public final class MainActivity extends Activity {
         buildUi();
         BluetoothManager manager = getSystemService(BluetoothManager.class);
         adapter = manager == null ? null : manager.getAdapter();
-        showLatestItem();
+        showNextItem();
         // ACTION_SEND is replayed on recreation and when relaunched from Recents;
         // the durable outbox already owns it, so handle a share only once.
         boolean launchedFromHistory =
@@ -113,8 +119,10 @@ public final class MainActivity extends Activity {
         if (state == null) {
             if (!launchedFromHistory) handleIntent(getIntent());
         } else {
-            String activeId = state.getString(STATE_ACTIVE_ITEM_ID);
-            LinkItem resumed = activeId == null ? null : outbox.find(activeId);
+            LinkItem resumed = outbox.find(state.getString(STATE_ACTIVE_ITEM_ID));
+            LinkItem shown = outbox.find(state.getString(STATE_SHOWN_ITEM_ID));
+            if (shown == null) shown = resumed;
+            if (shown != null) showItem(shown);
             if (resumed != null) prepareSending(resumed);
         }
     }
@@ -124,6 +132,7 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         LinkItem item = activeItem;
         if (item != null) state.putString(STATE_ACTIVE_ITEM_ID, item.id);
+        if (shownItem != null) state.putString(STATE_SHOWN_ITEM_ID, shownItem.id);
     }
 
     @Override
@@ -186,7 +195,7 @@ public final class MainActivity extends Activity {
 
         Button discard = new Button(this);
         discard.setText("Discard this link");
-        discard.setOnClickListener(v -> discardLatest());
+        discard.setOnClickListener(v -> discardShown());
         content.addView(discard, new LinearLayout.LayoutParams(-1, -2));
 
         Button pair = new Button(this);
@@ -224,12 +233,14 @@ public final class MainActivity extends Activity {
         String title = ArticleTitles.fromShare(
             intent.getStringExtra(Intent.EXTRA_SUBJECT),
             intent.getStringExtra(Intent.EXTRA_TITLE), shared, url);
-        if (!LinkItem.isHttpUrl(url)) {
+        if (!WebAddress.isUsable(url)) {
+            titleInput.setText(title);
             urlInput.setText(url);
             status.setText("The shared text did not contain a complete web address.");
             return;
         }
         if (url.getBytes(StandardCharsets.UTF_8).length > LinkItem.MAX_URL_BYTES) {
+            titleInput.setText(title);
             urlInput.setText(url);
             status.setText("This URL is too long for the current Bluetooth format.");
             return;
@@ -254,8 +265,10 @@ public final class MainActivity extends Activity {
 
     private void sendFromFields() {
         String url = urlInput.getText().toString().trim();
-        if (!LinkItem.isHttpUrl(url)) {
-            status.setText("Enter a complete http:// or https:// address.");
+        if (!WebAddress.isUsable(url)) {
+            status.setText(LinkItem.isHttpUrl(url)
+                ? "This address is incomplete or has a space or line break in it. Correct it, then tap Send."
+                : "Enter a complete http:// or https:// address.");
             return;
         }
         if (url.getBytes(StandardCharsets.UTF_8).length > LinkItem.MAX_URL_BYTES) {
@@ -263,20 +276,26 @@ public final class MainActivity extends Activity {
             return;
         }
         String cleanedTitle = LinkItem.cleanTitle(titleInput.getText().toString(), url);
-        LinkItem latest = outbox.latest();
-        LinkItem item = latest != null && latest.url.equals(url) && latest.title.equals(cleanedTitle)
-            ? latest
+        LinkItem shown = shownItem == null ? null : outbox.find(shownItem.id);
+        // A new label belongs to the link that is already queued. So does a corrected
+        // address, if the queued one could never be sent. Any other address is a new link.
+        boolean sameLink = shown != null && (shown.url.equals(url) || !WebAddress.isUsable(shown.url));
+        LinkItem item = sameLink
+            ? new LinkItem(shown.id, url, cleanedTitle, shown.createdAt)
             : LinkItem.create(url, cleanedTitle);
-        if (latest == null || !latest.id.equals(item.id)) {
-            if (!outbox.enqueue(item)) {
-                status.setText(outbox.full() ? "Outbox full (100 links). Send or discard one first." : "Could not save this link to the phone outbox.");
-                return;
-            }
+        if (!outbox.enqueue(item)) {
+            status.setText(outbox.full() ? "Outbox full (100 links). Send or discard one first." : "Could not save this link to the phone outbox.");
+            return;
         }
+        showItem(item);
         updateOutboxStatus();
         prepareSending(item);
     }
 
+    /**
+     * Completes this link's title, then starts sending the oldest queued link.
+     * That is a different link when others were shared before this one.
+     */
     private void prepareSending(LinkItem item) {
         prepareSending(item, false);
     }
@@ -294,7 +313,8 @@ public final class MainActivity extends Activity {
         } else {
             stopSending(null);
         }
-        showItem(item);
+        // Once the link in the fields has been delivered, show the next one.
+        if (shownItem == null || outbox.find(shownItem.id) == null) showItem(item);
         if ((!enrichShare && !ArticleTitles.useful(item.title, item.url).isEmpty()) ||
             !fetchTitles.isChecked() || !ArticleTitleFetcher.canFetch(item.url)) {
             finishTitleLookup(item, "", titleGeneration);
@@ -318,8 +338,8 @@ public final class MainActivity extends Activity {
         if (generation != titleGeneration || isDestroyed()) return;
         cancelTitleLookup();
         // Never overwrite an edit, resurrect a discarded item, or send stale metadata.
-        if (!urlInput.getText().toString().trim().equals(item.url) ||
-            !titleInput.getText().toString().equals(item.title)) {
+        boolean shown = shownItem != null && shownItem.id.equals(item.id);
+        if (shown && fieldsEdited()) {
             status.setText("Title or URL edited. Tap Send when ready.");
             return;
         }
@@ -331,8 +351,10 @@ public final class MainActivity extends Activity {
             status.setText("Could not save the updated title. The link remains queued.");
             return;
         }
-        showItem(ready);
-        startSending(ready);
+        if (shown) showItem(ready);
+        LinkItem next = outbox.next();
+        if (next.id.equals(ready.id)) startSending(ready);
+        else prepareSending(next);
     }
 
     private void cancelTitleLookup() {
@@ -386,8 +408,8 @@ public final class MainActivity extends Activity {
             code.setTypeface(android.graphics.Typeface.MONOSPACE);
             AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Pair your Supernote")
                 .setView(code).setPositiveButton("Done", (d, which) -> {
-                    LinkItem latest = outbox.latest();
-                    if (latest != null) prepareSending(latest);
+                    LinkItem next = outbox.next();
+                    if (next != null) prepareSending(next);
                 }).setNeutralButton("Replace code", (d, which) -> new AlertDialog.Builder(this)
                     .setTitle("Replace pairing code?")
                     .setMessage("Previously paired Supernotes will stop connecting until you enter the new code. Queued links will be kept.")
@@ -656,6 +678,9 @@ public final class MainActivity extends Activity {
             int split = Math.min(250, url.length);
             peer.records.put(URL_UUID, peer.channel.seal("phone/url-0", Arrays.copyOfRange(url, 0, split)));
             peer.records.put(SecureChannel.URL_LAST, peer.channel.seal("phone/url-1", Arrays.copyOfRange(url, split, url.length)));
+            // Show the link that is on its way, so that it is the one to correct or
+            // discard if the Supernote cannot save it. Never overwrite an edit.
+            if (!fieldsEdited()) showItem(item);
             return true;
         } catch (Exception error) {
             peer.channel = null;
@@ -678,7 +703,7 @@ public final class MainActivity extends Activity {
     }
 
     private void afterAcknowledged(long generation, String peerKey) {
-        LinkItem next = outbox.latest();
+        LinkItem next = outbox.next();
         if (next != null) {
             // Keep this connection open. The receiver starts a fresh secure
             // session for the next link on it instead of reconnecting.
@@ -817,7 +842,7 @@ public final class MainActivity extends Activity {
         if (item == null || peer == null || peer.channel == null || !acceptAck(item, peer, value)) {
             return STREAM_ACK_REJECTED;
         }
-        boolean more = outbox.latest() != null;
+        boolean more = outbox.next() != null;
         afterAcknowledged(generation, key);
         return more ? STREAM_ACK_MORE : STREAM_ACK_DONE;
     }
@@ -844,7 +869,7 @@ public final class MainActivity extends Activity {
     private void finishAcknowledgedItem() {
         stopBluetoothTransport();
         activeItem = null;
-        LinkItem next = outbox.latest();
+        LinkItem next = outbox.next();
         updateOutboxStatus();
         if (next == null) {
             status.setText("Saved to the Supernote.");
@@ -875,27 +900,27 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void discardLatest() {
+    private void discardShown() {
         stopSending(null);
-        LinkItem latest = outbox.latest();
-        if (latest == null) {
-            status.setText("The outbox is already empty.");
+        LinkItem shown = shownItem == null ? outbox.next() : outbox.find(shownItem.id);
+        if (shown == null) {
+            showNextItem();
+            status.setText(outbox.count() == 0 ? "The outbox is already empty." : "That link was already sent.");
             return;
         }
-        if (activeItem != null && latest.id.equals(activeItem.id)) stopBluetoothTransport();
-        if (!outbox.remove(latest.id)) {
+        if (!outbox.remove(shown.id)) {
             status.setText("Could not update the outbox.");
             return;
         }
-        activeItem = null;
-        showLatestItem();
-        status.setText(outbox.count() == 0 ? "Outbox cleared." : "Link discarded.");
+        showNextItem();
+        status.setText(outbox.count() == 0 ? "Outbox cleared." : "Link discarded. Tap Send to continue with the next one.");
     }
 
-    private void showLatestItem() {
-        LinkItem latest = outbox.latest();
-        if (latest != null) showItem(latest);
+    private void showNextItem() {
+        LinkItem next = outbox.next();
+        if (next != null) showItem(next);
         else {
+            shownItem = null;
             titleInput.setText("");
             urlInput.setText("");
         }
@@ -903,13 +928,21 @@ public final class MainActivity extends Activity {
     }
 
     private void showItem(LinkItem item) {
+        shownItem = item;
         titleInput.setText(item.title);
         urlInput.setText(item.url);
     }
 
+    /** True while the fields hold changes to the shown link that Send has not saved. */
+    private boolean fieldsEdited() {
+        return shownItem != null &&
+            !(urlInput.getText().toString().trim().equals(shownItem.url) &&
+              titleInput.getText().toString().equals(shownItem.title));
+    }
+
     private void updateOutboxStatus() {
         int count = outbox.count();
-        outboxStatus.setText(count == 0 ? "Outbox empty" : count + (count == 1 ? " link waiting" : " links waiting"));
+        outboxStatus.setText(count == 0 ? "Outbox empty" : count == 1 ? "1 link waiting" : count + " links waiting. They are sent in the order you shared them.");
     }
 
     private void stopSending(String message) {
