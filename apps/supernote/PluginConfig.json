@@ -4,9 +4,13 @@
     "iconPath":  "",
     "desc":  "Reliable offline phone-to-Supernote web link transfer",
     "name":  "InkhopSupernote",
-    "versionCode":  "19",
-    "versionName":  "0.8.0",
+    "versionCode":  "20",
+    "versionName":  "0.8.1",
     "jsMainPath":  "index",
+    "uses-permissions":  [
+                             "plugin.permission.FILE:READ",
+                             "plugin.permission.FILE:WRITE"
+                         ],
     "nativeCodePackage":  "/app.npk",
     "reactPackages":  [
                            "com.linkbridgesupernote.LinkBridgeProbePackage"

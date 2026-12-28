@@ -9,7 +9,14 @@ The received URL is saved as a native external link inside the `.note` file. Whe
 
 ## Current status
 
-The current release is the **0.8.0 public beta**, the first under the name Inkhop.
+**Check your Supernote firmware first.** Supernote changed its plugin system in 2026,
+and a plugin built for one side of that change does not run on the other. Inkhop
+**0.8.1** is for current firmware (built for Chauvet 3.32.46, needs 3.30.45 or newer).
+Inkhop **0.8.0** is only for the plugin-preview firmware from spring 2026. 0.8.1 passes
+its automated tests but has not been used on a device yet; see its
+[release notes](releases/0.8.1/RELEASE-NOTES.md).
+
+The published release is the **0.8.0 public beta**, the first under the name Inkhop.
 It adds pairing and encryption, author and title labels, receiving every waiting
 link in one opening, the Obsidian companion plugin, and a much faster receive to the
 0.5.0 beta. Pairing, labels, single links and several queued links were used on a
@@ -23,6 +30,7 @@ Features:
 - durable phone outbox that survives app and Bluetooth interruptions
 - Supernote plugin that receives automatically when opened, and keeps going until every waiting link (up to 25) is saved
 - one full page read per opening, done while Bluetooth connects, and a cheap search for free space, so dense handwritten pages stay quick
+- queued links are sent and placed in the order they were shared (phone 0.8.1 or newer)
 - one Bluetooth connection for every queued link (phone and plugin 0.7.2 or newer)
 - a direct Bluetooth channel (L2CAP) that skips GATT service discovery, with GATT as the fallback (0.8.0 or newer)
 - native `.note` URL insertion on the current page
@@ -56,8 +64,11 @@ not sufficient.
 6. Continue using the Supernote Partner app and the Obsidian Supernote plugin normally. Repositioning preserves the native external link and its Obsidian click target.
 
 The phone removes an item only after an authenticated save confirmation or explicit
-discard. If interrupted, reopen the original note/page and retry: the receiver checks
-its journal and saved link IDs before inserting. Ambiguous state stops for attention.
+discard. A link that never reached a page, for example because the page was full, can
+go to any other page. If Inkhop is interrupted while it is inserting, reopen the
+original note/page and retry: the receiver checks its journal and saved link IDs before
+inserting. If that page is gone, Inkhop offers to add the link to the open page instead.
+Ambiguous state stops for attention.
 Do not move/delete an unconfirmed insertion before retry. A full 100-item outbox
 rejects new items explicitly instead of evicting an unsent link.
 
@@ -68,7 +79,7 @@ and combines the byline with the article title. For example:
 **Bentham's Bulldog, Insects Matter More Than People**. Publisher names are not
 substituted for missing authors. Lookup has a six-second UI deadline; offline or
 blocked pages fall back to the shared title, article slug, or hostname. You can edit
-the label or disable **Look up author and title online (phone data)**. The original
+the label before the link is sent (tap **Send** to save the edit) or disable **Look up author and title online (phone data)**. The original
 URL stays clickable and the Supernote remains offline. See [privacy details](docs/PRIVACY-AND-SECURITY.md).
 
 Previously inserted links are unchanged. 0.6.0 and later do **not** communicate with
@@ -84,7 +95,7 @@ Do not distribute an Android debug APK. Public phone builds must be created with
 
 - URLs are limited to 500 UTF-8 bytes.
 - 0.8.0 adds the pairing and encryption that 0.5.x lacked. They have automated tests and were used on the test devices, but they have had no test against an unpaired device and no independent review.
-- The phone outbox holds up to 100 links and refuses new ones when full rather than dropping old ones. One opening of the Supernote action receives every waiting link, up to 25, using one secure session per link. That loop is covered by automated tests only and still needs a device check.
+- The phone outbox holds up to 100 links and refuses new ones when full rather than dropping old ones. One opening of the Supernote action receives every waiting link, up to 25, using one secure session per link. Three queued links were received this way on the test devices with 0.8.0.
 - Placement uses native Android font measurement and padding, with a Unicode-safe shortened display label when needed. The Supernote renderer may differ; long/CJK/emoji labels still need physical checks.
 - Partner-app synchronization was not modified; Inkhop relies on the user's existing sync workflow.
 - The Obsidian companion relies on extension points the Supernote plugin marks as unstable. If a future Supernote plugin release changes them, links fall back to showing its usual "note not found" message until the companion is updated.

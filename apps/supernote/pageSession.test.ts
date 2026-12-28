@@ -1,6 +1,7 @@
 import {
   deliverLink,
   LinkDeliveryError,
+  NotInsertedError,
   type DeliveryJournal,
   type PendingDelivery,
 } from './delivery';
@@ -50,6 +51,8 @@ type Options = {
   /** Fails the nth save, counting from one. */
   failSaveAt?: number;
   noElementNums?: boolean;
+  /** Scales every quick bottom, as a firmware change to maxX would. */
+  quickScale?: number;
   /** Makes the device store a different destination than was asked for. */
   storeUrl?: string;
 };
@@ -133,7 +136,10 @@ function device(initial: PageElement[], options: Options = {}) {
     },
     staticBounds: element => linkBounds(element),
     quickBottom: element =>
-      linkBounds(element)?.bottom ?? element.maxX ?? null,
+      linkBounds(element)?.bottom ??
+      (element.maxX === undefined
+        ? null
+        : element.maxX * (options.quickScale ?? 1)),
     exactBounds: async element => {
       calls.exactBounds += 1;
       return (
@@ -166,7 +172,12 @@ function harness(initial: PageElement[], options: Options = {}) {
         journals.set(id, {phase: 'saved', id});
         return true;
       },
+      abandonJournal: async id => {
+        journals.delete(id);
+        return true;
+      },
       inspect: session.inspect,
+      place: session.place,
       insert: (link, expected) => session.insert(link, expected, () => {}),
       acknowledge,
     });
@@ -394,12 +405,45 @@ describe('page session', () => {
     const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
     const item = linkItem('a');
     const snapshot = await h.session.inspect(item);
+    await h.session.place(item, snapshot);
     h.destination.page = 3;
 
-    await expect(h.session.insert(item, snapshot, () => {})).rejects.toThrow(
-      'Reopen the original note and page',
-    );
+    await expect(
+      h.session.insert(item, snapshot, () => {}),
+    ).rejects.toBeInstanceOf(NotInsertedError);
     expect(h.calls.insertTextLink).toBe(0);
+  });
+
+  it('adds a link to another page after a full page had no room', async () => {
+    const wall = stroke(0, {left: 0, top: 0, right: 1404, bottom: 1872});
+    const h = harness([wall]);
+    const item = linkItem('a');
+
+    await expect(h.deliver(item)).rejects.toThrow('No clear spot');
+    expect(h.journals.size).toBe(0);
+    expect(h.calls.insertTextLink).toBe(0);
+
+    h.saved.length = 0;
+    h.destination.page = 1;
+    await expect(h.deliver(item)).resolves.toEqual({inserted: true});
+    expect(linksTo(h.saved, item.url)).toHaveLength(1);
+  });
+
+  it('measures every stroke when the quick bottoms cannot be believed', async () => {
+    // As if maxX were already in pixels and got converted a second time.
+    const h = harness(
+      [
+        stroke(0, {left: 100, top: 100, right: 900, bottom: 400}),
+        stroke(1, {left: 100, top: 420, right: 900, bottom: 600}),
+      ],
+      {quickScale: 0.12},
+    );
+
+    await h.deliver(linkItem('a'));
+
+    expect(linksTo(h.saved, 'https://example.com/a')[0].link?.Y).toBe(618);
+    expect(h.calls.exactBounds).toBe(2);
+    expect(h.session.takeTimings()).toMatchObject({quickBottoms: 'rejected'});
   });
 
   it('reads few strokes to find a gap on a page written to the bottom', async () => {
@@ -424,7 +468,8 @@ describe('page session', () => {
     const placed = linksTo(h.saved, item.url)[0].link;
     expect(placed?.X).toBe(332);
     expect(placed?.Y).toBe(1684);
-    // Only the two strokes of the last line had to be read exactly.
+    // Only the two strokes of the last line had to be read exactly. One of them
+    // also served to check the quick bottoms.
     expect(h.calls.exactBounds).toBe(2);
     expect(h.session.takeTimings()).toMatchObject({placement: 'gap'});
   });
@@ -461,12 +506,17 @@ describe('page session', () => {
     expect(h.calls.readElements).toBe(1);
   });
 
-  it('does not warm up when the link fits under the writing', async () => {
-    const h = harness([stroke(0, {left: 100, top: 100, right: 900, bottom: 400})]);
+  it('only checks one stroke early when the link fits under the writing', async () => {
+    const h = harness([
+      stroke(0, {left: 100, top: 100, right: 900, bottom: 400}),
+      stroke(1, {left: 100, top: 420, right: 900, bottom: 600}),
+    ]);
     await h.session.prefetch();
     for (let tick = 0; tick < 20; tick += 1) {
       await Promise.resolve();
     }
-    expect(h.calls.exactBounds).toBe(0);
+    expect(h.calls.exactBounds).toBe(1);
+    await h.deliver(linkItem('a'));
+    expect(h.calls.exactBounds).toBe(1);
   });
 });

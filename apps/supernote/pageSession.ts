@@ -1,4 +1,8 @@
-import type {DeliverySnapshot} from './delivery';
+import {
+  NotInsertedError,
+  WrongPageError,
+  type DeliverySnapshot,
+} from './delivery';
 import {
   findOpenPlacementNearby,
   getPagePlacementArea,
@@ -106,10 +110,21 @@ type PageState = {
   elements: PageElement[];
   /** Element numbers as the note file reports them, or null if unusable. */
   nums: number[] | null;
+  /** Whether quickBottom() can be believed on this page, once checked. */
+  quickBottomsAgree?: Promise<boolean>;
 };
 
-const WRONG_PAGE =
-  'Reopen the original note and page before retrying this delivery.';
+/** A place chosen for a link, not yet handed to the device. */
+type Plan = {
+  itemId: string;
+  filePath: string;
+  page: number;
+  linkSize: LinkSize;
+  request: TextLinkRequest;
+};
+
+/** How far a stroke's quick bottom may be from its exact one, in pixels. */
+const QUICK_BOTTOM_TOLERANCE = 8;
 
 function isWebLinkTo(element: PageElement, url: string): boolean {
   return element.link?.linkType === 4 && element.link?.destPath === url;
@@ -153,6 +168,7 @@ function uniqueIntegers(values: unknown): number[] | null {
  */
 export function createPageSession(api: PageApi) {
   let state: PageState | null = null;
+  let planned: Plan | null = null;
   let pending: {itemId: string; rect: PageRect; linkSize: LinkSize} | null =
     null;
   let lastInserted: {rect: PageRect; pageSize: PageSize} | null = null;
@@ -183,7 +199,7 @@ export function createPageSession(api: PageApi) {
       current.filePath !== expected.filePath ||
       current.page !== expected.page
     ) {
-      throw new Error(WRONG_PAGE);
+      throw new WrongPageError();
     }
   }
 
@@ -311,7 +327,7 @@ export function createPageSession(api: PageApi) {
       width: Math.min(area.right - area.left, pageSize.width * 0.22),
       height,
     };
-    const plan = planPlacement(current, linkSize);
+    const plan = await planPlacement(current, linkSize);
     if (plan.fitsBelow || warmUpStopped) {
       return;
     }
@@ -320,7 +336,7 @@ export function createPageSession(api: PageApi) {
         pageSize,
         linkSize,
         elements.map((element, index) => ({
-          quickBottom: plan.quickBottoms[index],
+          quickBottom: plan.bottoms[index],
           bounds: () =>
             warmUpStopped
               ? Promise.reject(new Error('Warm-up stopped.'))
@@ -331,27 +347,59 @@ export function createPageSession(api: PageApi) {
     );
   }
 
+  /**
+   * The quick bottoms of strokes rest on a value the SDK has deprecated. If the
+   * firmware ever reports it differently, links would land on top of writing
+   * without any error, so the lowest stroke is measured exactly to check it.
+   */
+  function quickBottomsAgree(current: PageState): Promise<boolean> {
+    const check = async () => {
+      let lowest: {element: PageElement; bottom: number} | null = null;
+      for (const element of current.elements) {
+        const bottom = api.quickBottom(element, current.pageSize);
+        if (
+          bottom !== null &&
+          bottom > (lowest?.bottom ?? -Infinity) &&
+          !api.staticBounds(element, current.pageSize)
+        ) {
+          lowest = {element, bottom};
+        }
+      }
+      if (!lowest) {
+        return true;
+      }
+      const exact = await exactElementBounds(lowest.element, current.pageSize);
+      const agree =
+        Math.abs(exact.bottom - lowest.bottom) <= QUICK_BOTTOM_TOLERANCE;
+      timings.quickBottoms = agree ? 'agree' : 'rejected';
+      return agree;
+    };
+    current.quickBottomsAgree ??= check().catch(() => false);
+    return current.quickBottomsAgree;
+  }
+
   /** Where a link of this size goes when the page has room under the writing. */
-  function planPlacement(current: PageState, linkSize: LinkSize) {
+  async function planPlacement(current: PageState, linkSize: LinkSize) {
     const {pageSize, elements} = current;
     const placementArea = getPagePlacementArea(pageSize);
-    const quickBottoms = elements.map(element =>
-      api.quickBottom(element, pageSize),
+    const useQuick = await quickBottomsAgree(current);
+    const bottoms = await Promise.all(
+      elements.map(async element => {
+        const quick = useQuick ? api.quickBottom(element, pageSize) : null;
+        return (
+          quick ?? (await exactElementBounds(element, pageSize)).bottom
+        );
+      }),
     );
-    const allElementsMeasured = quickBottoms.every(
-      (bottom): bottom is number => bottom !== null,
-    );
-    const occupiedBottom = quickBottoms.reduce<number>(
-      (lowest, bottom) => (bottom !== null && bottom > lowest ? bottom : lowest),
+    const occupiedBottom = bottoms.reduce(
+      (lowest, bottom) => Math.max(lowest, bottom),
       0,
     );
     const preferredTop = Math.max(placementArea.top, occupiedBottom + 18);
     return {
-      quickBottoms,
+      bottoms,
       preferredTop,
-      fitsBelow:
-        allElementsMeasured &&
-        preferredTop + linkSize.height <= placementArea.bottom,
+      fitsBelow: preferredTop + linkSize.height <= placementArea.bottom,
     };
   }
 
@@ -364,7 +412,7 @@ export function createPageSession(api: PageApi) {
     const {filePath, page} = await api.currentDestination();
     const target = expected ?? {filePath, page, linkIds: []};
     if (filePath !== target.filePath || page !== target.page) {
-      throw new Error(WRONG_PAGE);
+      throw new WrongPageError();
     }
     const made = pending && pending.itemId === item.id ? pending : null;
     pending = null;
@@ -384,15 +432,15 @@ export function createPageSession(api: PageApi) {
         readInsertedLink(current, item.url),
       );
       if (inserted) {
-        const planned = made.rect;
+        const placed = made.rect;
         const element = api.staticBounds(inserted.element, current.pageSize)
           ? inserted.element
           : {
               ...inserted.element,
               link: {
                 ...(inserted.element.link ?? {}),
-                X: planned.left,
-                Y: planned.top,
+                X: placed.left,
+                Y: placed.top,
                 width: made.linkSize.width,
                 height: made.linkSize.height,
               },
@@ -400,7 +448,7 @@ export function createPageSession(api: PageApi) {
         current.elements.push(element);
         current.nums = inserted.nums;
         lastInserted = {
-          rect: api.staticBounds(element, current.pageSize) ?? planned,
+          rect: api.staticBounds(element, current.pageSize) ?? placed,
           pageSize: current.pageSize,
         };
         timings.confirm = 'element';
@@ -470,15 +518,12 @@ export function createPageSession(api: PageApi) {
     return bounds;
   }
 
-  /**
-   * Places and inserts the link. It is not confirmed here: the next inspect()
-   * saves the note and reads the link back.
-   */
-  async function insert(
+  /** Finds a clear spot for the link. Nothing on the page changes yet. */
+  async function place(
     item: LinkBridgeItem,
     expected: DeliverySnapshot,
-    assertActive: () => void,
   ): Promise<void> {
+    planned = null;
     await warming;
     await assertDestination(expected);
     if (
@@ -504,7 +549,7 @@ export function createPageSession(api: PageApi) {
       ),
       height: measured.height,
     };
-    const {quickBottoms, preferredTop, fitsBelow} = planPlacement(
+    const {bottoms, preferredTop, fitsBelow} = await planPlacement(
       state,
       linkSize,
     );
@@ -524,7 +569,7 @@ export function createPageSession(api: PageApi) {
             pageSize,
             linkSize,
             elements.map((element, index) => ({
-              quickBottom: quickBottoms[index],
+              quickBottom: bottoms[index],
               bounds: () => exactElementBounds(element, pageSize),
             })),
             preferredTop,
@@ -537,26 +582,59 @@ export function createPageSession(api: PageApi) {
     warmUpStopped = true;
 
     if (!linkRect) {
-      throw new Error('No clear spot on this page is large enough for the link.');
+      throw new Error(
+        'No clear spot on this page is large enough for the link. Turn to another page, then open Inkhop again.',
+      );
     }
 
-    await assertDestination(expected);
-    assertActive();
-    const placed = linkRect;
-    await timed('insertMs', () =>
-      api.insertTextLink({
+    planned = {
+      itemId: item.id,
+      filePath: expected.filePath,
+      page: expected.page,
+      linkSize,
+      request: {
         destPath: url,
         destPage: 0,
         style: 1,
         linkType: 4,
-        rect: placed,
+        rect: linkRect,
         fontSize: LINK_FONT_SIZE,
         fullText: fullLabel,
         showText: measured.label,
         isItalic: 0,
-      }),
-    );
-    pending = {itemId: item.id, rect: placed, linkSize};
+      },
+    };
+  }
+
+  /**
+   * Inserts the link where place() put it. It is not confirmed here: the next
+   * inspect() saves the note and reads the link back.
+   */
+  async function insert(
+    item: LinkBridgeItem,
+    expected: DeliverySnapshot,
+    assertActive: () => void,
+  ): Promise<void> {
+    const plan = planned;
+    planned = null;
+    try {
+      if (
+        plan?.itemId !== item.id ||
+        plan.filePath !== expected.filePath ||
+        plan.page !== expected.page
+      ) {
+        throw new Error('No spot was chosen for this link.');
+      }
+      await assertDestination(expected);
+      assertActive();
+    } catch (error) {
+      throw new NotInsertedError(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    const {request, linkSize} = plan;
+    await timed('insertMs', () => api.insertTextLink(request));
+    pending = {itemId: item.id, rect: request.rect, linkSize};
   }
 
   /** Selects the most recently confirmed link so it can be moved straight away. */
@@ -588,5 +666,5 @@ export function createPageSession(api: PageApi) {
     return taken;
   }
 
-  return {prefetch, inspect, insert, selectLastInserted, takeTimings};
+  return {prefetch, inspect, place, insert, selectLastInserted, takeTimings};
 }

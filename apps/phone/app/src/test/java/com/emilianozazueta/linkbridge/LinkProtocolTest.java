@@ -32,6 +32,7 @@ public final class LinkProtocolTest {
         assertEquals(
             "example.com",
             LinkItem.cleanTitle("", "https://www.example.com/a/b"));
+        assertEquals("example.com", LinkItem.cleanTitle("", "https://example.com/a|b"));
     }
 
     @Test

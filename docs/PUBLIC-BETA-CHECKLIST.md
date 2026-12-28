@@ -1,5 +1,23 @@
 # Public beta release checklist
 
+## 0.8.1, not yet published
+
+Built for current firmware (Chauvet 3.30.45 or newer, `sn-plugin-lib` 0.2.5). Automated
+tests cover the changes. None of this has run on a device yet:
+
+- [ ] Update the Nomad's firmware, then install both 0.8.1 apps as upgrades.
+- [ ] The Inkhop button appears, and the plugin still has its pairing or accepts a new code.
+- [ ] Both file requests appear once; refusing one gives a clear message and Retry asks again.
+- [ ] Bluetooth receives a link from the phone.
+- [ ] On a handwritten page the link lands in clear space, not on writing. The
+  `InkhopTiming` log line says `"quickBottoms":"agree"`.
+- [ ] Three queued links arrive in the order they were shared.
+- [ ] A full page is refused, and the same link is then added to another page.
+- [ ] An edited label arrives once, with the new text.
+- [ ] A link containing `|` or `{}` arrives, and opens from the note.
+
+## 0.8.0
+
 The **0.8.0 public beta** was published on 2026-12-05 with the owner's explicit
 authorization. Its additional checks stand as follows. The unchecked ones were not
 done before publication; the 0.8.0 release notes say so, and they remain open:
@@ -32,7 +50,7 @@ done before publication; the 0.8.0 release notes say so, and they remain open:
 - [x] Verify the signed phone APK and exact public `.snplg` artifact on the physically tested phone and Nomad, including a save-confirmed BLE round trip.
 - [x] Verify one Partner-app-synchronized `.note` fixture in the packaged Obsidian compatibility build.
 - [x] Generate SHA-256 checksums for every release asset.
-- [x] State clearly that Supernote plugin-preview firmware is currently required.
+- [x] State clearly which Supernote firmware is required.
 - [x] State the physically verified device/firmware matrix and label every other device unverified.
 - [x] Include the Obsidian backup/restore compatibility bundle until the upstream changes ship.
 

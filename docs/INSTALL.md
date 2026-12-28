@@ -1,27 +1,40 @@
 # Installing the Inkhop public beta
 
-This guide is for the 0.8.0 public beta. It differs from 0.5.0: **0.6.0 and later
+This guide is for Inkhop 0.8.1. It differs from 0.5.0: **0.6.0 and later
 require updating both the phone and Supernote**, followed by one-time code pairing.
-Do not mix it with a 0.5.x peer. 0.8.0 has been used on a Pixel 11 Pro Fold and a
-Nomad; its release notes list what was and was not tested.
+Do not mix it with a 0.5.x peer.
 
 Inkhop has three parts: the Android phone app, the Supernote plugin, and a companion plugin for the Supernote Obsidian plugin.
 
 ## Requirements
 
 - An Android phone with Bluetooth Low Energy peripheral advertising support. Android 8 or later is required.
-- A Supernote with the plugin-preview firmware and a visible **Settings → Apps → Plugins** page.
+- A Supernote Nomad or Manta on Chauvet 3.30.45 or newer, with a visible **Settings → Apps → Plugins** page. 0.8.1 is built for 3.32.46, so prefer that or a later version.
 - The `philips/supernote-obsidian-plugin` community plugin if you want clickable links on the computer.
 
-Supernote plugin support is still a preview feature as of August 2026. Stable and ordinary public-beta firmware may not include the Plugins page. The current [Supernote developer preview announcement](https://www.reddit.com/r/Supernote_dev/comments/1u842pk/plugin_preview_build_chauvet32942_beta_for_manta/) explains that distinction and provides the current firmware path. Do not change firmware casually if your notes depend on beta-only behavior.
+### Which Inkhop for which firmware
 
-Physical verification currently covers:
+Plugins used to need a separate preview firmware. They are part of the regular firmware
+now; the [Supernote changelog](https://support.supernote.com/change-log/changelog-for-manta-and-nomad) lists the
+versions. Supernote changed the plugin system on the way, so the plugin has to match:
 
-- Supernote Nomad on plugin-preview firmware (`Chauvet.E103.2605211001.2352_beta` build identifier).
-- Pixel 11 Pro Fold on Android 17.
-- Phone on cellular data while the Nomad has no Wi-Fi connection.
+| Supernote firmware | Inkhop plugin |
+| --- | --- |
+| Chauvet 3.30.45 or newer | 0.8.1 |
+| Plugin-preview firmware from spring 2026 (such as `Chauvet.E103.2605211001.2352_beta`) | 0.8.0 |
 
-Manta, A5 X, A6 X, Samsung phones, and other Android devices may work but have not yet been physically verified. iPhone is not supported.
+A plugin on the wrong side of this change is not expected to load. If you are coming from the preview firmware,
+sync or back up your notes, update the firmware first, and then install the new plugin.
+Go straight to 3.32.46 or newer, because it fixes installed plugins disappearing after a system
+update. Treat the update as one-way: Supernote warns against going back to older firmware
+yourself.
+The phone app works with either plugin.
+
+### What has been tested on devices
+
+0.8.0 was used on a Supernote Nomad with the preview firmware above and a Pixel 11 Pro
+Fold on Android 17, with the phone on cellular data and no Wi-Fi on the Nomad. **0.8.1
+has not been used on a device yet.** Manta, A5 X, A6 X, Samsung phones, and other Android devices may work but have not yet been physically verified. iPhone is not supported.
 
 ## 1. Phone
 
@@ -42,6 +55,10 @@ the same time. Later Inkhop versions install as ordinary upgrades and keep the o
 1. Copy `InkhopSupernote-<version>.snplg` into the Supernote `MyStyle` folder using USB or the Supernote Partner app.
 2. On the Supernote, open **Settings → Apps → Plugins → Add Plugin**.
 3. Choose the Inkhop package and install it.
+
+The first time you open Inkhop, the Supernote asks whether it may read and change files.
+It needs both to find a clear spot on the open page and to save the link there. Choose
+the option that always allows it, or the question returns.
 
 Installing a newer Inkhop package upgrades the existing plugin when its version code is higher.
 
@@ -71,7 +88,14 @@ If you used a `LinkBridge-Obsidian-Compatibility` bundle, run its restore tool (
 
 1. Share a web page from Android to **Inkhop**.
 2. Open the destination note and page on the Supernote.
-3. Open **Plugins → Inkhop**. It receives every link waiting on the phone.
+3. Open **Plugins → Inkhop**. It receives every link waiting on the phone, in the order you shared them.
 4. After the link is saved, move the already-selected title with the lasso if desired.
+
+To change a label, edit it in the phone app and tap **Send to Supernote**. This renames the
+waiting link. **Discard this link** removes the link shown in the fields.
+
+If a page has no room, turn to another page and open Inkhop again. If Inkhop was
+interrupted while inserting, it names the note and page to reopen. **Add to this page
+instead** is for when that page is gone or the link is not on it.
 
 No shared Wi-Fi, server, account, or internet connection on the Supernote is involved.

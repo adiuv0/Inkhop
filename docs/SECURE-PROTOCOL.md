@@ -60,7 +60,10 @@ followed by one of these direction-specific purposes:
   arrives, it disconnects and scans as before. Every link still uses its own handshake,
   nonces and keys.
 - `phone/url-0`, `phone/url-1`: first 250 and remaining UTF-8 bytes of the exact URL,
-  respectively. Join bytes before decoding. Total URL limit remains 500 bytes.
+  respectively. Join bytes before decoding. Total URL limit remains 500 bytes. Since
+  0.8.1 both ends accept the same addresses (`WebAddress.java`): http or https, a host,
+  and no spaces or control characters. Characters that browsers accept but RFC 3986 does
+  not, such as `|`, are passed on unchanged.
 - `supernote/ack`: JSON `{v:2,id,status:"saved"}`.
 
 Phone ciphertext is cached for consistent long/offset reads. Server/client random
@@ -116,8 +119,10 @@ channel, or a new pairing code, clears that. If the channel drops after a link h
 arrived, the delivery is retried like any interrupted delivery.
 ## Save and retry protocol
 
-Before insertion, flush the note and durably journal the item ID, URL, original
-file/page, and IDs of links to that URL already on the page. After insertion,
+Before insertion, flush the note, choose a clear spot, and only then durably journal
+the item ID, URL, original file/page, and IDs of links to that URL already on the page.
+A page without room, or closing the plugin while it looks for a spot, therefore leaves
+no journal, and the link can go to another page. After insertion,
 require `{success:true,result:true}` from note save and read back exactly one new
 matching link ID. Since plugin 0.7.1 the readback fetches just the one element that
 the saved page gained, and rereads the whole page whenever the page did not grow by
@@ -126,10 +131,14 @@ ID and send the authenticated ACK. The phone removes its item only after
 validating that ACK and successfully committing the outbox update.
 
 An interrupted delivery first revisits the journal's original page. Zero new
-matching links allows insertion; exactly one is recovered without insertion;
+matching links allows insertion, and if that turns out to be impossible before the
+device was asked to insert anything, the journal is dropped; exactly one is recovered without insertion;
 multiple matches, missing identity data, wrong page, or corrupt storage stop with
 an actionable message. A completed receipt allows ACK retry from any page.
-Pending journals retain the URL/file/page until recovery completes. Completed
+When another page is open, the plugin names the original one and offers **Add to this
+page instead**, which drops the pending journal. This is the one step that can lead to
+a second copy, and only if the link did reach the original page; it is never automatic.
+Pending journals retain the URL/file/page until recovery completes or is abandoned. Completed
 receipts keep only IDs and are not evicted. Clearing app/plugin data removes these
 recovery guarantees. Do not manually move/delete an unconfirmed link before retry.
 
@@ -146,7 +155,7 @@ not additionally encrypted at rest by Inkhop; device/storage protection applies.
 Automated tests cover an RFC 5869 key-derivation vector, matching/wrong secrets,
 authentication replay, cross-session replay, altered ciphertext, wrong record
 purpose, bounds, cancellation, stale callbacks, and save/receipt failure recovery.
-Physical interoperability, Keystore behavior on the preview firmware, negotiated
+Physical interoperability, Keystore behavior on current firmware, negotiated
 long reads, and rejection of a separate untrusted radio peer remain release gates.
 
 References: [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html),

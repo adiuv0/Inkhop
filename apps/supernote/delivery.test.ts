@@ -2,7 +2,9 @@ import {
   deliverLink,
   drainQueue,
   LinkDeliveryError,
+  NotInsertedError,
   recoveryMessage,
+  WrongPageError,
   type DeliveryDependencies,
   type DeliveryJournal,
   type DeliverySnapshot,
@@ -38,9 +40,17 @@ function harness() {
       journal = {phase: 'saved', id};
       return true;
     }),
+    abandonJournal: jest.fn(async () => {
+      calls.push('abandon');
+      journal = null;
+      return true;
+    }),
     inspect: jest.fn(async () => {
       calls.push('flushAndRead');
       return {...page, linkIds: [...page.linkIds]};
+    }),
+    place: jest.fn(async () => {
+      calls.push('place');
     }),
     insert: jest.fn(async () => {
       calls.push('insert');
@@ -59,6 +69,7 @@ it('journals before insertion and verifies the saved element before receipt and 
   await expect(deliverLink(item, h.deps)).resolves.toEqual({inserted: true});
   expect(h.calls).toEqual([
     'flushAndRead',
+    'place',
     'journal',
     'insert',
     'flushAndRead',
@@ -161,6 +172,91 @@ it('will not retry an unfinished insertion into a different note or page', async
   expect(h.deps.insert).toHaveBeenCalledTimes(1);
 });
 
+it('does not tie a link to a page that has no room for it', async () => {
+  const h = harness();
+  const place = h.deps.place;
+  h.deps.place = async () => {
+    throw new Error('No clear spot');
+  };
+  await expect(deliverLink(item, h.deps)).rejects.toMatchObject({
+    message: 'No clear spot',
+    recoveryPending: false,
+  });
+  expect(h.deps.beginJournal).not.toHaveBeenCalled();
+
+  h.deps.place = place;
+  h.page.page = 1;
+  await expect(deliverLink(item, h.deps)).resolves.toEqual({inserted: true});
+});
+
+it('releases a link that an earlier version tied to a full page', async () => {
+  const h = harness();
+  await h.deps.beginJournal({
+    ...h.page,
+    phase: 'pending',
+    id: item.id,
+    url: item.url,
+  });
+  const place = h.deps.place;
+  h.deps.place = async () => {
+    throw new Error('No clear spot');
+  };
+  await expect(deliverLink(item, h.deps)).rejects.toMatchObject({
+    recoveryPending: false,
+  });
+  expect(h.getJournal()).toBeNull();
+
+  h.deps.place = place;
+  h.page.page = 1;
+  await expect(deliverLink(item, h.deps)).resolves.toEqual({inserted: true});
+});
+
+it('releases the link when it was closed before the device was asked to insert', async () => {
+  const h = harness();
+  h.deps.insert = async () => {
+    throw new NotInsertedError('Receiving was cancelled.');
+  };
+  await expect(deliverLink(item, h.deps)).rejects.toMatchObject({
+    recoveryPending: false,
+  });
+  expect(h.getJournal()).toBeNull();
+});
+
+it('keeps the link tied to its page when the journal cannot be released', async () => {
+  const h = harness();
+  h.deps.abandonJournal = async () => {
+    throw new Error('storage');
+  };
+  h.deps.insert = async () => {
+    throw new NotInsertedError('Receiving was cancelled.');
+  };
+  await expect(deliverLink(item, h.deps)).rejects.toMatchObject({
+    message: 'Receiving was cancelled.',
+    recoveryPending: true,
+  });
+});
+
+it('says where an interrupted link belongs when another page is open', async () => {
+  const h = harness();
+  h.page.page = 11;
+  h.page.filePath = '/Note/Work/Reading.note';
+  h.deps.insert = async () => {
+    throw new Error('interrupted');
+  };
+  await expect(deliverLink(item, h.deps)).rejects.toMatchObject({
+    recoveryPending: true,
+    elsewhere: null,
+  });
+  h.deps.inspect = async () => {
+    throw new WrongPageError();
+  };
+  const error = await deliverLink(item, h.deps).catch(reason => reason);
+  expect(error).toBeInstanceOf(LinkDeliveryError);
+  expect(error.elsewhere).toMatchObject({id: item.id, page: 11});
+  expect(recoveryMessage(error)).toContain('page 12 of “Reading.note”');
+  expect(h.deps.abandonJournal).not.toHaveBeenCalled();
+});
+
 it('refuses to guess when multiple matching new elements exist', async () => {
   const h = harness();
   h.deps.insert = async () => {
@@ -195,6 +291,24 @@ it('stops before any journal or insertion when cancelled', async () => {
   await expect(deliverLink(item, h.deps)).rejects.toThrow('cancelled');
   expect(h.deps.insert).not.toHaveBeenCalled();
   expect(h.deps.beginJournal).not.toHaveBeenCalled();
+});
+
+it('leaves nothing behind when closed while a spot is being chosen', async () => {
+  const h = harness();
+  let closed = false;
+  h.deps.assertActive = () => {
+    if (closed) {
+      throw new Error('cancelled');
+    }
+  };
+  h.deps.place = async () => {
+    closed = true;
+  };
+  await expect(deliverLink(item, h.deps)).rejects.toMatchObject({
+    recoveryPending: false,
+  });
+  expect(h.deps.beginJournal).not.toHaveBeenCalled();
+  expect(h.deps.insert).not.toHaveBeenCalled();
 });
 
 it('gives different recovery instructions for receipt and ACK failures', () => {

@@ -42,27 +42,31 @@ if (fs.existsSync(cmakePath)) {
   console.warn('Supernote SDK CMake file was not found; native linkage patch skipped.');
 }
 
-const verifyUtilsPaths = [
-  path.join(projectRoot, 'node_modules', 'sn-plugin-lib', 'src', 'sdk', 'utils', 'VerifyUtils.ts'),
-  path.join(projectRoot, 'node_modules', 'sn-plugin-lib', 'lib', 'module', 'sdk', 'utils', 'VerifyUtils.js'),
+// Debug statements left in the published SDK. The first prints URLs, titles and
+// note paths to the device log (0.1.x); the second prints a line for every stroke
+// on the page (0.2.x).
+const debugStatements = [
+  ['sdk/utils/VerifyUtils', /^\s*console\.log\('verifyParams', schema, params, options\);\r?\n/m],
+  ['model/Element', /^\s*console\.log\('Stroke constructor uuid:', uuid\);\r?\n/m],
 ];
 
-let removedSensitiveLogging = false;
-for (const verifyUtilsPath of verifyUtilsPaths) {
-  if (!fs.existsSync(verifyUtilsPath)) continue;
-  const original = fs.readFileSync(verifyUtilsPath, 'utf8');
-  const sanitized = original.replace(
-    /^\s*console\.log\('verifyParams', schema, params, options\);\r?\n/m,
-    '',
-  );
-  if (sanitized !== original) {
-    fs.writeFileSync(verifyUtilsPath, sanitized, 'utf8');
-    removedSensitiveLogging = true;
+const sdkRoot = path.join(projectRoot, 'node_modules', 'sn-plugin-lib');
+let removed = 0;
+for (const [name, statement] of debugStatements) {
+  for (const file of [`src/${name}.ts`, `lib/module/${name}.js`]) {
+    const sdkPath = path.join(sdkRoot, file);
+    if (!fs.existsSync(sdkPath)) continue;
+    const original = fs.readFileSync(sdkPath, 'utf8');
+    const quiet = original.replace(statement, '');
+    if (quiet !== original) {
+      fs.writeFileSync(sdkPath, quiet, 'utf8');
+      removed += 1;
+    }
   }
 }
 
-if (removedSensitiveLogging) {
-  console.log('Removed sensitive Supernote SDK parameter logging.');
-} else {
-  console.log('Sensitive Supernote SDK parameter logging is already removed.');
-}
+console.log(
+  removed > 0
+    ? 'Removed Supernote SDK debug logging.'
+    : 'Supernote SDK debug logging is already removed.',
+);

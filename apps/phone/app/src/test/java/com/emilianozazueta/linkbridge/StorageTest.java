@@ -23,7 +23,11 @@ public class StorageTest {
         assertEquals("id-0", outbox.all().get(0).id);
         assertTrue(outbox.enqueue(new LinkItem("id-99", "https://example.com/99", "Author, Title", 99)));
         assertEquals(100, outbox.count());
-        assertEquals("Author, Title", outbox.latest().title);
+        assertEquals("Author, Title", outbox.all().get(99).title);
+        // A new title keeps the link's place in the queue.
+        assertTrue(outbox.enqueue(new LinkItem("id-0", "https://example.com/0", "Renamed", 0)));
+        assertEquals("id-0", outbox.next().id);
+        assertEquals("Renamed", outbox.next().title);
     }
     @Test public void emptyPreferenceIsMutable() {
         Context context = RuntimeEnvironment.getApplication();
@@ -43,6 +47,18 @@ public class StorageTest {
         assertEquals("saved", new JSONObject(store.read("one")).getString("phase"));
         assertFalse(store.read("one").contains("filePath"));
         assertEquals("{}", context.getSharedPreferences("linkbridge_receipts", 0).getString("pending_deliveries", ""));
+    }
+    @Test public void abandonedDeliveryCanStartOverButAReceiptCannot() throws Exception {
+        DeliveryStore store = new DeliveryStore(RuntimeEnvironment.getApplication());
+        String journal = "{\"phase\":\"pending\",\"id\":\"one\",\"url\":\"https://example.com\",\"filePath\":\"/Note/Test.note\",\"page\":0,\"linkIds\":[]}";
+        assertTrue(store.begin(journal));
+        assertTrue(store.abandon("one"));
+        assertNull(store.read("one"));
+        assertTrue(store.abandon("one"));
+        assertTrue(store.begin(journal));
+        assertTrue(store.complete("one"));
+        assertTrue(store.abandon("one"));
+        assertEquals("saved", new JSONObject(store.read("one")).getString("phase"));
     }
     @Test public void legacyReceiptsRemainRecognizedAndCorruptionFailsClosed() throws Exception {
         Context context = RuntimeEnvironment.getApplication();

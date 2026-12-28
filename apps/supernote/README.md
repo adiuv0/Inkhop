@@ -9,7 +9,7 @@ Requirements:
 - Node.js 18 or newer
 - Android SDK with the platform configured by `android/build.gradle`
 - 64-bit JDK 17 or newer, selected through `JAVA_HOME`
-- Supernote plugin-preview firmware for installation and testing
+- Chauvet 3.30.45 or newer for installation and testing (built with `sn-plugin-lib` 0.2.5 for 3.32.46)
 
 From this directory:
 
@@ -25,6 +25,10 @@ The SDK postinstall patch fixes native-library linkage for plugin packaging and 
 
 The native APK embedded in a plugin build uses the developer machine's ordinary Android debug signing key; no private key is stored in this repository. The `.snplg` is installed and upgraded through Supernote's plugin manager using the version metadata in `PluginConfig.json`.
 
+## Firmware compatibility
+
+The plugin relies on classes that the firmware provides and does not carry them itself. Supernote renamed some of them between `sn-plugin-lib` 0.1.43 and 0.1.65, so a build with the newer SDK does not run on the older preview firmware, and the other way round. Since `sn-plugin-lib` 0.2 the firmware also reports stroke, picture and star coordinates in page pixels instead of digitizer units. Only `maxX` and `maxY` are still digitizer units, and they are deprecated. `elementBounds.ts` holds everything that depends on this. Because a wrong unit would put links on top of handwriting without any error, the plugin measures one stroke exactly on each page and stops using `maxX` there if the two disagree.
+
 ## Scope
 
-This component does not request internet access. It needs Bluetooth and note-file access supplied by the Supernote plugin environment. Pairing codes are wrapped with Android Keystore. See the repository's privacy and security document and `docs/SECURE-PROTOCOL.md` for the protocol and its limits.
+This component does not request internet access. It needs Bluetooth, which the Supernote plugin environment supplies, and permission to read and write note files. The latter is declared under `uses-permissions` in `PluginConfig.json` and requested on first use; the firmware rejects a request for anything that is not declared there. Pairing codes are wrapped with Android Keystore. See the repository's privacy and security document and `docs/SECURE-PROTOCOL.md` for the protocol and its limits.

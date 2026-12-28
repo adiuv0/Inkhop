@@ -12,6 +12,7 @@ import android.os.SystemClock
 import com.facebook.react.bridge.*
 import com.linkbridge.protocol.SecureChannel
 import com.linkbridge.protocol.StreamFrames
+import com.linkbridge.protocol.WebAddress
 import com.linkbridge.storage.DeliveryStore
 import com.linkbridge.storage.PairingStore
 import java.nio.charset.StandardCharsets
@@ -97,6 +98,10 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
 
   @ReactMethod fun completeJournal(id: String, promise: Promise) = onMain(promise) {
     promise.resolve(deliveries.complete(id))
+  }
+
+  @ReactMethod fun abandonJournal(id: String, promise: Promise) = onMain(promise) {
+    promise.resolve(deliveries.abandon(id))
   }
 
   @ReactMethod fun measureLabel(text: String, fontSize: Double, maxWidth: Double, promise: Promise) = onMain(promise) {
@@ -558,8 +563,11 @@ class LinkBridgeProbeModule(private val context: ReactApplicationContext) :
       val promise = receive ?: return
       val meta = metadata ?: throw IllegalStateException("Missing metadata")
       val url = String(bytes, StandardCharsets.UTF_8)
-      val uri = java.net.URI(url)
-      if (bytes.size > 500 || uri.host == null || uri.scheme !in listOf("http", "https")) throw IllegalStateException("Invalid URL")
+      if (bytes.size > 500 || !WebAddress.isUsable(url)) {
+        // The transfer itself worked, so pairing advice would only mislead.
+        close("invalid_address", "The phone sent an address that is not a complete web link. Open Inkhop on the phone, then correct or discard that link.")
+        return
+      }
       receive = null
       mark("received")
       armTimeout(45000L, "session_expired", "The secure session expired. Retry to resend confirmation.")

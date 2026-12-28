@@ -45,6 +45,13 @@ public final class DeliveryStore {
         return preferences.edit().putString("pending_deliveries", entries.toString()).commit();
     }
 
+    /** Forgets an unfinished delivery, so that its link may go to any page. Never touches a receipt. */
+    public synchronized boolean abandon(String id) throws JSONException {
+        JSONObject entries = pending();
+        return entries.remove(id) == null ||
+            preferences.edit().putString("pending_deliveries", entries.toString()).commit();
+    }
+
     public synchronized boolean complete(String id) throws JSONException {
         JSONObject entries = pending();
         String existing = read(id);
