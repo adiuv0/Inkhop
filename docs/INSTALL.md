@@ -25,6 +25,9 @@ versions. Supernote changed the plugin system on the way, so the plugin has to m
 
 A plugin on the wrong side of this change is not expected to load. If you are coming from the preview firmware,
 sync or back up your notes, update the firmware first, and then install the new plugin.
+Go straight to 3.32.46 or newer, because it fixes installed plugins disappearing after a system
+update. Treat the update as one-way: Supernote warns against going back to older firmware
+yourself.
 The phone app works with either plugin.
 
 ### What has been tested on devices
